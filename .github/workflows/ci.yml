@@ -1,0 +1,55 @@
+name: CivicSync CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_password
+          MYSQL_DATABASE: terrasync
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_password --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest
+      - name: Initialize schema & run migration 005
+        run: |
+          mysql -h 127.0.0.1 -u root -pci_root_password < schema.sql
+          mysql -h 127.0.0.1 -u root -pci_root_password terrasync < migrations/005_civicsync_core.sql
+      - name: Seed demo dataset
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: root
+          DB_PASSWORD: ci_root_password
+          DB_NAME: terrasync
+          FLASK_ENV: development
+        run: python seed_data.py --reset
+      - name: Run unit, AI eval, and MySQL integration tests
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: root
+          DB_PASSWORD: ci_root_password
+          DB_NAME: terrasync
+          FLASK_ENV: development
+          SECRET_KEY: ci-test-secret-key
+        run: python -m pytest tests -v

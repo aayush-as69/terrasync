@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Municipal Staff Sign In — CivicSync</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/css/civicsync.css">
+<style>
+  .auth-grid { max-width: 980px; margin: 40px auto; padding: 0 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+  @media (max-width: 820px) { .auth-grid { grid-template-columns: 1fr; } }
+  .auth-rail { background: var(--bg-nav); color: #F1F5F9; border-radius: var(--radius-lg); padding: 28px; }
+  .demo-role-btn { width: 100%; text-align: left; margin-bottom: 8px; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid #334155; background: #131D2D; color: #F1F5F9; cursor: pointer; font-size: 12.5px; }
+  .demo-role-btn:hover { border-color: #14B8A6; }
+</style>
+</head>
+<body>
+<div id="demo-banner-host"></div>
+<header style="border-bottom:1px solid var(--border);background:var(--bg-elevated);">
+  <div style="max-width:980px;margin:0 auto;padding:12px 20px;display:flex;justify-content:space-between;align-items:center;">
+    <a class="cs-brand" href="/">
+      <span class="cs-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.8"/></svg></span>
+      <span><span class="cs-brand-title" style="display:block;">CivicSync</span><span class="cs-brand-sub">Municipal Command &amp; Field Access</span></span>
+    </a>
+    <a class="btn btn-ghost btn-sm" href="/citizen/login">Citizen Sign In</a>
+  </div>
+</header>
+
+<main class="auth-grid">
+  <section class="auth-rail">
+    <div class="mono" style="font-size:11px;color:#5EEAD4;margin-bottom:10px;">AUTHORIZED PERSONNEL · AUDIT LOGGED</div>
+    <h1 style="color:#fff;font-size:25px;margin-bottom:10px;">Municipal Command Center &amp; Field Operations</h1>
+    <p style="color:#CBD5E1;font-size:13.5px;line-height:1.6;">Sign in with your municipal employee code, password, and MFA verification code. Every login and work order mutation is recorded in the operational audit log.</p>
+    <div style="margin-top:20px;padding-top:16px;border-top:1px solid #334155;">
+      <div class="mono" style="font-size:11px;color:#94A3B8;margin-bottom:10px;">ISOLATED DEMO STAFF ROLES</div>
+      <div id="demo-staff-buttons">Loading demo roles...</div>
+    </div>
+  </section>
+
+  <section class="panel panel-pad">
+    <h2 style="font-size:20px;margin-bottom:4px;">Staff Authentication</h2>
+    <p style="color:var(--ink-soft);font-size:13px;margin:0 0 18px;">Two-factor verification required for municipal access.</p>
+
+    <form id="staff-login-form">
+      <div class="field"><label for="emp-code">Employee Code</label><input id="emp-code" class="input mono" type="text" placeholder="DEMO-ADMIN" required></div>
+      <div class="field"><label for="emp-pw">Password</label><input id="emp-pw" class="input" type="password" required></div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Continue to MFA Code</button>
+    </form>
+
+    <form id="staff-otp-form" style="display:none;">
+      <div class="field">
+        <label for="staff-otp">6-Digit Staff Verification Code</label>
+        <input id="staff-otp" class="input mono" type="text" maxlength="6" required>
+        <div id="staff-otp-hint" class="mono" style="font-size:11.5px;color:var(--accent-ink);margin-top:6px;"></div>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Verify &amp; Open Console</button>
+    </form>
+  </section>
+</main>
+
+<script src="/assets/js/civicsync-core.js"></script>
+<script>
+const CS = window.CivicSync;
+CS.initDemoBar('demo-banner-host');
+
+let pendingStaffId = null;
+
+document.getElementById('staff-login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await CS.apiFetch('/api/staff/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        employee_code: document.getElementById('emp-code').value.trim(),
+        password: document.getElementById('emp-pw').value
+      })
+    });
+    pendingStaffId = res.staff_id;
+    document.getElementById('staff-login-form').style.display = 'none';
+    document.getElementById('staff-otp-form').style.display = 'block';
+    document.getElementById('staff-otp-hint').textContent = res.dev_otp ? `Dev OTP: ${res.dev_otp}` : 'OTP sent to registered mobile.';
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+document.getElementById('staff-otp-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await CS.apiFetch('/api/staff/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ staff_id: pendingStaffId, otp: document.getElementById('staff-otp').value.trim() })
+    });
+    location.href = (res.role === 'field_worker' || res.role === 'field_officer') ? '/field' : '/command';
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+(async function loadDemoButtons() {
+  const host = document.getElementById('demo-staff-buttons');
+  try {
+    const data = await CS.apiFetch('/api/demo/roles');
+    if (!data.enabled || !data.staff.length) { host.textContent = 'Demo mode disabled.'; return; }
+    host.innerHTML = data.staff.slice(0, 5).map((s) => `
+      <button type="button" class="demo-role-btn" data-code="${CS.escapeHtml(s.employee_code)}">
+        <strong>${CS.escapeHtml(s.role)}</strong> · ${CS.escapeHtml(s.full_name)} <span class="mono" style="color:#5EEAD4;">(${CS.escapeHtml(s.employee_code)})</span>
+      </button>`).join('');
+    host.querySelectorAll('.demo-role-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const res = await CS.apiFetch('/api/demo/switch', { method: 'POST', body: JSON.stringify({ actor_type: 'staff', employee_code: btn.dataset.code }) });
+        location.href = res.redirect;
+      });
+    });
+  } catch (_) { host.textContent = 'Demo switcher unavailable.'; }
+})();
+</script>
+</body>
+</html>

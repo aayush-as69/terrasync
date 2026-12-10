@@ -1,95 +1,79 @@
-# TerraSync
+# CivicSync
 
-**Gemini-assisted civic intelligence for turning citizen reports into routed, trackable and citizen-verified civic issues.**
+**Intelligence for Better Cities.**
 
-TerraSync lets a citizen submit a civic complaint with text or voice, a photo and GPS context. Flask coordinates authentication, workflow, routing, notifications and AI analysis. Gemini produces a structured recommendation, while a server-side trust layer validates that recommendation before any automated routing is allowed.
+CivicSync is a production-oriented, AI-assisted municipal operations and urban infrastructure platform built with **Python**, **Flask**, **MySQL**, **Google Gemini**, and **Leaflet**. It connects citizens, municipal administrators, department supervisors, field crews, contractors, and auditors across the complete civic lifecycle:
 
-Built by **BitBenders** for HackBase HackDays (Edition 2).
+**Report → Validate → Classify → Locate → Prioritize → Route → Assign → Resolve → Verify → Analyze → Prevent**
 
-## Why TerraSync?
+---
 
-Civic complaints are difficult to route consistently: descriptions are incomplete, photos add context, the responsible department varies by issue, and automated classification can be wrong.
+## Key Capabilities
 
-TerraSync treats AI as an **advisory layer**, not the system of record:
+- **Citizen Experience Platform (`/citizen`)**: Multi-photo & voice (EN/HI) issue reporting, interactive map pin confirmation, pre-submit AI classification & duplicate check, location-derived ward jurisdiction, saved drafts, community corroboration/following, and before-and-after repair verification or reopening.
+- **Municipal Command Center (`/command`)**: Split-panel operations workspace, drill-down (`City → Zone → Ward → Department → Issue → Work Order`), saved filter presets, validated 13-state work-order state machine, intelligent worker assignment recommendations, audited SLA pause/extend controls, and `Ctrl/Cmd+K` command palette.
+- **Geospatial Intelligence System**: Leaflet map with `MarkerCluster`, `Leaflet.heat` heatmaps, synthetic demonstration ward GeoJSON boundaries (explicitly labeled), infrastructure asset layers, viewport loading, spatial hotspot analytics, and 8 selectable intelligence modes.
+- **Field Operations Workspace (`/field`)**: Mobile-first crew task management, navigation links, blocker & resource reporting, repair photo uploads (`Awaiting Verification`), and explicit offline caching with conflict-aware sync (`/api/field/sync`).
+- **Explainable AI Trust Center & Copilot**: Server-validated Gemini triage, persistent `ai_decisions` log, human override tracking, deterministic fallback when Gemini is unavailable, and a role-scoped **CivicSync Copilot** backed strictly by parameterized SQL queries.
+- **Infrastructure Lifecycle**: Asset Registry (with QR tokens), idempotent Preventive Maintenance Planner, City Pulse health index (with documented formula & limitations), heuristic recurrence risk indicators, and a PII-anonymized **Public Transparency Portal (`/transparency`)**.
 
-**Citizen report → AI analysis → validation → confidence/duplicate gates → human or automatic routing → resolution → citizen verification**
-
-If Gemini is unavailable or uncertain, the complaint is still stored and routed for human review.
-
-## Core capabilities
-
-| Area | Implemented capability |
-|---|---|
-| Citizen reporting | Text, browser voice input, photo upload and GPS |
-| AI triage | Gemini category, severity, summary, department, civic risk, language and duplicate signal |
-| AI safety | Schema validation, live-value validation, confidence gate, prompt-injection hardening and fallback |
-| Routing | Ward/department routing with safe auto-assignment only for confident, non-duplicate tickets |
-| Workflow | Reported → Acknowledged → In Progress → Resolved → Verified |
-| Staff console | Queue, assignment, KPIs, SLA views and map |
-| Notifications | Console SMS provider plus optional Twilio integration |
-| Authentication | Citizen OTP/password flows and staff password + OTP |
-| Resilience | Primary model → fallback model → deterministic local fallback |
-| Deployment | Docker, Gunicorn and optional Caddy HTTPS configuration |
+---
 
 ## Architecture
 
 ```text
-Citizen web app / Staff console
-            │
-            ▼
-       Flask API
-  auth · workflow · routing
-  trust policy · notifications
-       │       │       │
-       ▼       ▼       ▼
-    Gemini    MySQL    SMS
-  analysis      │    console/Twilio
-       │        │
-       └── validation ──┐
-                        ▼
-                 Issue lifecycle
-       Reported → Acknowledged → In Progress
-                    → Resolved → Verified
+Browser Workspaces (/ , /citizen , /command , /field , /transparency)
+                                │
+                                ▼
+             Flask Application Factory (civicsync/)
+    CSRF & Security Headers · RBAC · Rate Limiting · Request IDs
+    auth | citizen | operations | geospatial | assets | intelligence
+         │                      │                      │
+         ▼                      ▼                      ▼
+   Google Gemini            MySQL 8.0            Notifications
+  gemini_service.py     Work Orders · SLA       In-App + SMS Log
+  (advisory sandbox)    Assets · Audit Log      (Console / Twilio)
 ```
 
-The browser never calls Gemini directly. The server owns the Gemini key and decides what model output is allowed to change.
+---
 
-## AI trust model
+## Application Screenshots
 
-Gemini output is untrusted input.
+### 1. Public Landing Page & Live Map Preview
+![CivicSync Landing Page](docs/screenshots/01-landing.png)
 
-1. The report is sent to the configured Gemini model.
-2. The response is constrained to the application's expected structure.
-3. The response is validated against live database categories, departments and duplicate candidates.
-4. Confidence is checked.
-5. Non-civic, low-confidence, duplicate or failed analyses are kept out of automatic assignment.
-6. A deterministic fallback keeps the complaint workflow available when AI is unavailable.
+### 2. Municipal Command Center & Operations Workspace
+![CivicSync Command Overview](docs/screenshots/04-command-overview.png)
+![CivicSync Operations Workspace](docs/screenshots/05-operations-workspace.png)
 
-See [AI documentation](docs/AI.md).
+### 3. Geospatial Intelligence & AI Trust Center
+![CivicSync Geospatial Intelligence](docs/screenshots/06-geospatial-intelligence.png)
+![CivicSync AI Trust Center](docs/screenshots/07-ai-trust-center.png)
 
-## Quick start
+### 4. Citizen Portal, Public Transparency & Mobile Field Workspace
+![CivicSync Citizen Portal](docs/screenshots/03-citizen-portal.png)
+![CivicSync Public Transparency Portal](docs/screenshots/02-transparency.png)
+![CivicSync Field Worker Mobile](docs/screenshots/10-field-worker-mobile.png)
 
-### Local
+---
 
-Requirements: **Python 3.12+** and **MySQL 8**.
+## Quick Start
+
+### Local Setup (Python 3.12+ & MySQL 8.0)
 
 ```bash
 cp env.example .env
 pip install -r requirements.txt
 mysql -u root -p < schema.sql
-python seed_data.py
+# Or upgrade an existing TerraSync database safely:
+# mysql -u root -p terrasync < migrations/005_civicsync_core.sql
+python seed_data.py --reset
 flask --app app run --debug
 ```
 
 Open **http://127.0.0.1:5000**.
 
-Run the offline unit tests:
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-### Docker
+### Docker Setup
 
 ```bash
 cp env.example .env
@@ -97,123 +81,44 @@ docker compose up -d --build
 docker compose run --rm web python seed_data.py --reset
 ```
 
-Open **http://localhost:8000**.
+---
 
-## Configuration
+## Demo & Testing
 
-Copy `env.example` to `.env`. Important settings include:
+See [Demo Guide](docs/DEMO_GUIDE.md) for isolated demo role accounts (`DEMO-ADMIN`, `DEMO-SUP`, `DEMO-WORK`, `demo.citizen@civicsync.demo`).
 
-- `SECRET_KEY` — server session signing key
-- `DB_*` — MySQL connection
-- `GEMINI_API_KEY` — server-side Gemini secret
-- `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` — AI providers
-- `GEMINI_TIMEOUT_SECONDS` — per-call timeout
-- `GEMINI_ENABLED` — enable/disable Gemini analysis
-- `AI_AUTO_ASSIGN` — allow safe automatic assignment
-- `AI_MAX_PER_CITIZEN_PER_HOUR` — AI cost guard
-- `SMS_PROVIDER` — `console` or `twilio`
-- `TWILIO_*` — Twilio credentials when live SMS is enabled
-
-Never put Gemini, database or Twilio secrets in frontend JavaScript.
-
-## Database and migrations
-
-Fresh installs use:
+Run the automated test suite (AI trust layer, offline AI evaluation dataset, and MySQL integration tests):
 
 ```bash
-mysql -u root -p < schema.sql
+python -m pytest tests -v
 ```
 
-Existing databases should apply the numbered migrations in order:
+Run the Playwright browser end-to-end suite (against a running local server):
 
-- `001_gemini_ai.sql`
-- `002_verified_status.sql`
-- `003_sms_log.sql`
-- `004_ai_review_guard.sql`
+```bash
+python tests/test_e2e_browser.py
+```
 
-The seed script creates demo citizens, staff, departments, wards, categories and issues. Demo credentials are for local demonstration only and must not be reused for production.
+---
 
-## Authentication and security
+## Documentation Index
 
-Citizen authentication supports phone OTP and email/password. Staff authentication uses employee code, password and OTP. Sessions are server-side and revocable.
+- [Product Audit (Phase 0)](docs/PRODUCT_AUDIT.md)
+- [Product Roadmap](docs/PRODUCT_ROADMAP.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Database Schema & Migrations](docs/DATABASE.md)
+- [API Reference](docs/API_REFERENCE.md)
+- [AI Architecture & Trust](docs/AI_ARCHITECTURE.md)
+- [Security & Privacy](docs/SECURITY.md)
+- [Deployment Guide](docs/DEPLOYMENT.md)
+- [Testing & QA](docs/TESTING.md)
+- [Demo Guide](docs/DEMO_GUIDE.md)
 
-Important security boundaries:
+---
 
-- Gemini keys remain server-side.
-- Model output is validated before routing.
-- Low-confidence AI does not silently override citizen input.
-- Staff routes are permission checked.
-- Demo/dev shortcuts must not be treated as production authentication.
-- Uploaded photos should move to controlled object storage before a public deployment.
-- Production deployments should use HTTPS, rate limiting and a scoped database account.
+## Known Limitations
 
-See [Security](docs/SECURITY.md).
-
-## Voice reporting
-
-The citizen form uses the browser Web Speech API.
-
-**Speak → review transcript → edit if needed → submit normally**
-
-Supported configurations documented by the project are English (`en-IN`) and Hindi (`hi-IN`). Mixed Hindi/English is not claimed as a separate recognizer.
-
-Microphone access normally requires HTTPS or localhost.
-
-## SMS
-
-SMS notifications support a console provider for development and an optional Twilio provider.
-
-Production use in India requires the relevant sender/template registration and live provider verification. SMS failures are designed not to break complaint creation or status transitions.
-
-## Testing
-
-The repository includes offline unit tests for the AI trust layer, including validation, fallback behavior, timeout handling, prompt-injection quoting and confidence/review policy.
-
-For a full demo verification, test:
-
-1. Citizen login.
-2. Text report with photo/GPS.
-3. Voice report.
-4. Gemini analysis and validation.
-5. Low-confidence/fallback path.
-6. Staff assignment.
-7. Status transitions.
-8. Citizen verification.
-9. SMS console/Twilio path when configured.
-
-See [Testing](docs/TESTING.md).
-
-## Known limitations
-
-TerraSync is a **working prototype**, not a production municipal platform.
-
-- Cloud deployment is not implied by the included Docker/Caddy configuration.
-- Live Twilio delivery requires a configured and verified account.
-- Browser speech recognition depends on browser support and HTTPS/localhost.
-- Issue photos are currently local-file oriented and should use object storage for production.
-- The current Flask application is monolithic and can be split into Blueprints as a future refactor.
-- Endpoint coverage against a real test database should be expanded beyond the existing trust-layer tests.
-- Production deployments need stronger rate limiting, monitoring, backups and operational controls.
-
-## Documentation
-
-| Guide | Purpose |
-|---|---|
-| [Documentation index](docs/README.md) | All technical guides |
-| [AI](docs/AI.md) | Gemini trust layer and fallback |
-| [Security](docs/SECURITY.md) | Auth, secrets and threat boundaries |
-| [Testing](docs/TESTING.md) | Test and demo verification |
-| [Setup](docs/SETUP.md) | Environment and database setup |
-| [API](docs/API.md) | Endpoint inventory |
-| [Deployment](docs/DEPLOYMENT.md) | Docker/Gunicorn/Caddy deployment |
-| [Operations](docs/OPERATIONS.md) | Database, SMS and operational procedures |
-
-## Project status
-
-**Functional prototype / hackathon project**
-
-The strongest architectural feature is the separation between AI recommendation and application authority: Gemini can suggest a classification, but the server validates it and decides whether it is safe to automate.
-
-**Team:** BitBenders  
-**Project:** TerraSync  
-**Hackathon:** HackBase HackDays — Edition 2
+- **Ward Boundaries:** Included Noida/Greater Noida ward GeoJSON polygons are synthetic demonstration boundaries (`is_synthetic_boundary=TRUE`) and must be replaced with official municipal GIS shapefiles for production deployment.
+- **Live Gemini & Twilio:** Live AI reasoning and SMS delivery require valid `GEMINI_API_KEY` and `TWILIO_*` credentials; without them, CivicSync runs safely via deterministic fallback and console SMS logging.
+- **Local Photo Storage:** Default local development stores validated uploads under `public/uploads/issues/`; production deployments should configure S3-compatible object storage (`S3_*` env vars).
+- **Database Audit Enforcement:** Application routes expose zero update/delete operations on `audit_events`; production DB administrators should additionally revoke `UPDATE` and `DELETE` privileges on `audit_events` for the application database user.

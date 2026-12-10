@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Public Transparency Portal — CivicSync</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="/assets/css/civicsync.css">
+</head>
+<body>
+<div id="demo-banner-host"></div>
+<header style="border-bottom:1px solid var(--border);background:var(--bg-elevated);">
+  <div style="max-width:1240px;margin:0 auto;padding:12px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <a class="cs-brand" href="/">
+      <span class="cs-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.8"/></svg></span>
+      <span><span class="cs-brand-title" style="display:block;">CivicSync</span><span class="cs-brand-sub">Public Transparency Portal</span></span>
+    </a>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button type="button" class="btn btn-outline btn-sm" data-theme-toggle>Dark Mode</button>
+      <a class="btn btn-primary btn-sm" href="/citizen/login">Report Issue</a>
+      <a class="btn btn-outline btn-sm" href="/staff/login">Staff Console</a>
+    </div>
+  </div>
+</header>
+
+<main style="max-width:1240px;margin:24px auto;padding:0 24px 60px;">
+  <div class="panel panel-pad" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+    <div>
+      <h1 style="font-size:22px;">Municipal Accountability &amp; Service-Level Transparency</h1>
+      <div id="privacy-note" style="font-size:12.5px;color:var(--ink-soft);margin-top:4px;">Loading public records...</div>
+    </div>
+    <span class="pill pill-ontrack">PII-ANONYMIZED PUBLIC VIEW</span>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:18px;margin-bottom:20px;">
+    <section class="panel">
+      <div class="panel-head"><h2>Public Incident Map (Approximate Coordinates)</h2></div>
+      <div id="pub-map" style="height:340px;"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Recent Municipal Advisories</h2></div>
+      <div id="pub-announcements" class="panel-pad" style="max-height:340px;overflow-y:auto;"></div>
+    </section>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:20px;">
+    <section class="panel">
+      <div class="panel-head"><h2>Ward SLA Performance</h2></div>
+      <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Ward</th><th>Total</th><th>Resolved</th><th>SLA %</th></tr></thead><tbody id="pub-wards"></tbody></table></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Department Throughput</h2></div>
+      <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Department</th><th>Total</th><th>Open</th><th>Resolved</th></tr></thead><tbody id="pub-depts"></tbody></table></div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Public Civic Issue Ledger</h2><span class="mono" style="font-size:11px;color:var(--ink-muted);" id="pub-count"></span></div>
+    <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Code</th><th>Issue</th><th>Category</th><th>Ward</th><th>Severity</th><th>Status</th><th>Corroborations</th></tr></thead><tbody id="pub-issues"></tbody></table></div>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/assets/js/civicsync-core.js"></script>
+<script>
+const CS = window.CivicSync;
+CS.initDemoBar('demo-banner-host');
+
+(async function init() {
+  try {
+    const data = await CS.apiFetch('/api/public/transparency');
+    document.getElementById('privacy-note').textContent = data.privacy_notice || '';
+    document.getElementById('pub-wards').innerHTML = (data.wards || []).map((w) => `
+      <tr>
+        <td><strong>${CS.escapeHtml(w.ward_name)}</strong></td>
+        <td class="mono">${w.total_issues || 0}</td>
+        <td class="mono">${w.resolved || 0}</td>
+        <td class="mono">${w.sla_performance_pct != null ? w.sla_performance_pct + '%' : '—'}</td>
+      </tr>`).join('');
+    document.getElementById('pub-depts').innerHTML = (data.departments || []).map((d) => `
+      <tr>
+        <td><strong>${CS.escapeHtml(d.dept_name)}</strong></td>
+        <td class="mono">${d.total_issues || 0}</td>
+        <td class="mono">${(d.total_issues || 0) - (d.resolved || 0)}</td>
+        <td class="mono">${d.resolved || 0}</td>
+      </tr>`).join('');
+    document.getElementById('pub-announcements').innerHTML = (data.announcements || []).map((a) => `
+      <div style="padding:10px 0;border-bottom:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <strong style="font-size:13px;">${CS.escapeHtml(a.title)}</strong>
+          <span class="pill pill-Reported">${CS.escapeHtml(a.scope)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--ink-soft);margin-top:4px;">${CS.escapeHtml(a.message)}</div>
+      </div>`).join('') || '<div style="color:var(--ink-muted);">No announcements yet.</div>';
+
+    const issues = data.issues || [];
+    document.getElementById('pub-count').textContent = `${issues.length} records`;
+    document.getElementById('pub-issues').innerHTML = issues.map((i) => `
+      <tr>
+        <td class="mono">${CS.escapeHtml(i.issue_code)}</td>
+        <td>${CS.escapeHtml(i.title)}</td>
+        <td>${CS.escapeHtml(i.category_name || '—')}</td>
+        <td>${CS.escapeHtml(i.ward_name || '—')}</td>
+        <td>${CS.statusPill(i.severity)}</td>
+        <td>${CS.statusPill(i.status)}</td>
+        <td class="mono">${i.corroboration_count || 1}</td>
+      </tr>`).join('');
+
+    if (typeof L !== 'undefined') {
+      const map = L.map('pub-map').setView([28.55, 77.41], 11);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(map);
+      issues.forEach((i) => {
+        if (i.approx_lat == null || i.approx_lng == null) return;
+        const c = i.status === 'Verified' || i.status === 'Resolved' ? '#16A34A' : (i.severity === 'high' ? '#DC2626' : '#D97706');
+        L.circleMarker([Number(i.approx_lat), Number(i.approx_lng)], { radius: 6, color: '#fff', weight: 1.5, fillColor: c, fillOpacity: 0.85 })
+          .addTo(map).bindPopup(`<strong>${CS.escapeHtml(i.issue_code)}</strong><br>${CS.escapeHtml(i.title)}<br>${CS.escapeHtml(i.status)}`);
+      });
+    }
+  } catch (err) {
+    CS.toast(err.message, 'err');
+  }
+})();
+</script>
+</body>
+</html>

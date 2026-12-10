@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Citizen Sign In — CivicSync</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/css/civicsync.css">
+<style>
+  .auth-grid { max-width: 980px; margin: 40px auto; padding: 0 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+  @media (max-width: 820px) { .auth-grid { grid-template-columns: 1fr; } }
+  .auth-rail { background: var(--bg-nav); color: #F1F5F9; border-radius: var(--radius-lg); padding: 28px; }
+  .auth-rail h1 { color: #fff; font-size: 26px; margin-bottom: 10px; }
+  .auth-tabs { display: flex; gap: 4px; background: var(--bg-subtle); padding: 4px; border-radius: var(--radius-md); margin-bottom: 18px; }
+  .auth-tab { flex: 1; padding: 8px; border: none; background: transparent; border-radius: var(--radius-sm); font-weight: 600; font-size: 12.5px; cursor: pointer; color: var(--ink-soft); }
+  .auth-tab.active { background: var(--bg-elevated); color: var(--ink); box-shadow: var(--shadow-sm); }
+</style>
+</head>
+<body>
+<div id="demo-banner-host"></div>
+<header style="border-bottom:1px solid var(--border);background:var(--bg-elevated);">
+  <div style="max-width:980px;margin:0 auto;padding:12px 20px;display:flex;justify-content:space-between;align-items:center;">
+    <a class="cs-brand" href="/">
+      <span class="cs-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.8"/></svg></span>
+      <span><span class="cs-brand-title" style="display:block;">CivicSync</span><span class="cs-brand-sub">Citizen Portal Access</span></span>
+    </a>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <a class="btn btn-outline btn-sm" href="/transparency">Public Portal</a>
+      <a class="btn btn-ghost btn-sm" href="/staff/login">Municipal Staff Sign In</a>
+    </div>
+  </div>
+</header>
+
+<main class="auth-grid">
+  <section class="auth-rail">
+    <div class="mono" style="font-size:11px;color:#5EEAD4;margin-bottom:10px;">CITIZEN REPORTING &amp; VERIFICATION</div>
+    <h1>Report urban infrastructure issues with verifiable tracking.</h1>
+    <p style="color:#CBD5E1;font-size:13.5px;line-height:1.6;">Submit georeferenced photos and descriptions, review AI classification recommendations before submission, monitor municipal SLA windows, and verify completed repairs.</p>
+    <div style="margin-top:24px;padding-top:18px;border-top:1px solid #334155;font-size:12.5px;color:#94A3B8;">
+      <strong style="color:#F8FAFC;display:block;margin-bottom:6px;">Demo Citizen Account</strong>
+      Email: <span class="mono">demo.citizen@civicsync.demo</span><br>
+      Password: <span class="mono">password123</span>
+      <div style="margin-top:12px;">
+        <button type="button" class="btn btn-primary btn-sm" id="quick-demo-citizen">One-Click Demo Citizen Sign In</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel panel-pad">
+    <h2 style="font-size:20px;margin-bottom:4px;">Sign in to CivicSync</h2>
+    <p style="color:var(--ink-soft);font-size:13px;margin:0 0 18px;">Verify with your mobile OTP or sign in with email and password.</p>
+
+    <div class="auth-tabs" role="tablist">
+      <button type="button" class="auth-tab active" data-mode="otp">Phone · OTP</button>
+      <button type="button" class="auth-tab" data-mode="pass">Email · Password</button>
+      <button type="button" class="auth-tab" data-mode="reg">Create Account</button>
+    </div>
+
+    <div id="pane-otp">
+      <div id="otp-step-1">
+        <div class="field">
+          <label for="otp-phone">10-Digit Indian Mobile Number (+91)</label>
+          <input id="otp-phone" class="input" type="tel" maxlength="10" placeholder="9876543210">
+        </div>
+        <button type="button" class="btn btn-primary" style="width:100%;" id="btn-send-otp">Send Verification Code</button>
+      </div>
+      <div id="otp-step-2" style="display:none;">
+        <div class="field">
+          <label for="otp-code">6-Digit OTP Code</label>
+          <input id="otp-code" class="input mono" type="text" maxlength="6" placeholder="123456">
+          <div id="otp-hint" class="mono" style="font-size:11.5px;color:var(--accent-ink);margin-top:6px;"></div>
+        </div>
+        <button type="button" class="btn btn-primary" style="width:100%;" id="btn-verify-otp">Verify &amp; Continue</button>
+      </div>
+    </div>
+
+    <form id="pane-pass" style="display:none;">
+      <div class="field"><label for="login-email">Email Address</label><input id="login-email" class="input" type="email" required placeholder="you@example.com"></div>
+      <div class="field"><label for="login-pw">Password</label><input id="login-pw" class="input" type="password" required></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;font-size:12.5px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;margin:0;"><input type="checkbox" id="login-remember" checked> Keep me signed in</label>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+    </form>
+
+    <form id="pane-reg" style="display:none;">
+      <div class="field"><label for="reg-name">Full Name</label><input id="reg-name" class="input" type="text" required></div>
+      <div class="field"><label for="reg-phone">Mobile Number (+91, optional)</label><input id="reg-phone" class="input" type="tel" maxlength="10"></div>
+      <div class="field"><label for="reg-email">Email Address</label><input id="reg-email" class="input" type="email" required></div>
+      <div class="field"><label for="reg-pw">Password (min 8 chars)</label><input id="reg-pw" class="input" type="password" minlength="8" required></div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Create Citizen Account</button>
+    </form>
+  </section>
+</main>
+
+<script src="/assets/js/civicsync-core.js"></script>
+<script>
+const CS = window.CivicSync;
+CS.initDemoBar('demo-banner-host');
+
+function switchMode(m) {
+  document.querySelectorAll('.auth-tab').forEach((b) => b.classList.toggle('active', b.dataset.mode === m));
+  document.getElementById('pane-otp').style.display = m === 'otp' ? 'block' : 'none';
+  document.getElementById('pane-pass').style.display = m === 'pass' ? 'block' : 'none';
+  document.getElementById('pane-reg').style.display = m === 'reg' ? 'block' : 'none';
+}
+document.querySelectorAll('.auth-tab').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
+
+let currentPhone = '';
+document.getElementById('btn-send-otp').addEventListener('click', async () => {
+  const num = document.getElementById('otp-phone').value.replace(/\D/g, '');
+  if (num.length !== 10) { CS.toast('Enter a 10-digit mobile number', 'err'); return; }
+  currentPhone = '+91' + num;
+  try {
+    const res = await CS.apiFetch('/api/citizen/send-otp', { method: 'POST', body: JSON.stringify({ phone: currentPhone }) });
+    document.getElementById('otp-step-1').style.display = 'none';
+    document.getElementById('otp-step-2').style.display = 'block';
+    document.getElementById('otp-hint').textContent = res.dev_otp ? `Dev OTP: ${res.dev_otp}` : `Sent to ${res.phone_masked}`;
+    CS.toast('Verification code sent');
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+document.getElementById('btn-verify-otp').addEventListener('click', async () => {
+  const otp = document.getElementById('otp-code').value.trim();
+  try {
+    await CS.apiFetch('/api/citizen/verify-otp', { method: 'POST', body: JSON.stringify({ phone: currentPhone, otp }) });
+    location.href = '/citizen';
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+document.getElementById('pane-pass').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await CS.apiFetch('/api/citizen/login-email', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: document.getElementById('login-email').value,
+        password: document.getElementById('login-pw').value,
+        remember: document.getElementById('login-remember').checked
+      })
+    });
+    location.href = '/citizen';
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+document.getElementById('pane-reg').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const phoneDigits = document.getElementById('reg-phone').value.replace(/\D/g, '');
+  try {
+    await CS.apiFetch('/api/citizen/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('reg-name').value,
+        phone: phoneDigits ? '+91' + phoneDigits : '',
+        email: document.getElementById('reg-email').value,
+        password: document.getElementById('reg-pw').value
+      })
+    });
+    CS.toast('Account created! Please sign in.');
+    switchMode('pass');
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+document.getElementById('quick-demo-citizen').addEventListener('click', async () => {
+  try {
+    const res = await CS.apiFetch('/api/demo/switch', { method: 'POST', body: JSON.stringify({ actor_type: 'citizen' }) });
+    location.href = res.redirect || '/citizen';
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+</script>
+</body>
+</html>

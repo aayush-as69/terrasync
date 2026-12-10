@@ -1,44 +1,12 @@
-# TerraSync Security
+# CivicSync — Security & Privacy Architecture
 
-## Security boundary
-
-The browser is an untrusted client. Flask owns authentication, authorization, workflow transitions, AI orchestration and database writes.
-
-## Authentication
-
-Citizen access supports phone OTP and email/password. Staff access uses employee code, password and OTP. Sessions are server-side and revocable.
-
-## AI security
-
-Gemini is never called directly from browser code. The API key remains server-side.
-
-Model output is treated as untrusted input and validated before it can affect routing. Prompt-injection defenses reduce the chance that citizen text is interpreted as instructions.
-
-## Secrets
-
-Keep SECRET_KEY, GEMINI_API_KEY, database credentials and Twilio credentials only in server environment configuration. Never commit .env or expose secrets in frontend JavaScript.
-
-## Demo mode
-
-Development OTP shortcuts and seeded credentials are demonstration mechanisms, not production authentication. Disable development shortcuts before deployment.
-
-## Database
-
-Use a dedicated application database user with only the permissions required by TerraSync. Do not run the production application with MySQL root credentials.
-
-## Uploads
-
-Citizen photos are currently handled by the application filesystem. For production, use controlled object storage, content-type/size validation and appropriate access controls.
-
-## Production controls still required
-
-- HTTPS
-- Rate limiting on login and OTP endpoints
-- Secure production cookies
-- Database backups and restore tests
-- Centralized monitoring/logging
-- Object storage for uploads
-- Secret rotation
-- Dependency and container scanning
-
-This document describes implemented boundaries and recommended deployment controls. It is not a claim of independent penetration testing or production security certification.
+## Implemented Controls
+- **Authentication & Sessions:** Server-side UUID sessions stored in MySQL (`sessions`), `HttpOnly` cookies, `SameSite=Strict` for staff, `SameSite=Lax` for citizens, bcrypt password hashing, and HMAC-SHA256 hashed OTPs (`SECRET_KEY` required outside `development`).
+- **CSRF Protection:** `verify_csrf_origin()` validates `X-CSRF-Token` double-submit header or matching `Origin`/`Referer` host on all cookie-authenticated mutating `/api/*` requests.
+- **Rate Limiting:** Sliding-window `auth_rate_limits` throttling on citizen login/registration, staff login, and per-phone/per-IP OTP requests.
+- **File Upload Verification:** `save_uploaded_photo()` inspects raw file magic bytes (`FF D8 FF` JPEG, `\x89PNG` PNG, `RIFF....WEBP` WEBP) alongside extension and 4 MB size limits, writing to UUID filenames locally or S3 object storage.
+- **XSS Prevention:** All dynamic HTML rendering uses `CivicSync.escapeHtml()`.
+- **HTTP Security Headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, and `Permissions-Policy`.
+- **RBAC & Scoping:** `field_worker` and `contractor` roles can only read/update assigned work orders; `dept_head` is scoped to their department; citizens can only verify/reopen their own reports.
+- **PII Protection:** `/api/public/transparency` and `/api/issues/feed` omit citizen phone numbers, emails, exact home addresses, and internal staff notes, and round public coordinates.
+- **Audit Logging:** `audit_events` records state transitions, assignments, SLA adjustments, location corrections, AI overrides, and settings changes. (Note: database-level `REVOKE UPDATE, DELETE` on `audit_events` should be enforced for the production DB user.)

@@ -1,36 +1,33 @@
-# TerraSync Deployment
+# CivicSync — Deployment Guide
 
-## Included deployment assets
+## Prerequisites
+- Python 3.12+
+- MySQL 8.0+
+- Optional: Docker & Docker Compose, Google Gemini API Key, Twilio account, S3-compatible object storage
 
-The repository includes Docker/Gunicorn configuration and an optional Caddy reverse-proxy configuration.
+## Local Installation
+```bash
+cp env.example .env
+# Edit .env with SECRET_KEY, DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME
+pip install -r requirements.txt
+mysql -u root -p < schema.sql
+# Or if upgrading an existing TerraSync database:
+# mysql -u root -p terrasync < migrations/005_civicsync_core.sql
+python seed_data.py --reset
+flask --app app run --debug
+```
 
-## Container deployment
+## Production Startup (Gunicorn / Docker)
+1. Set `FLASK_ENV=production`, remove `FLASK_DEBUG=1`, set a strong random `SECRET_KEY`, and set `COOKIE_SECURE=true` behind HTTPS.
+2. Set `CIVICSYNC_DEMO_MODE=false` in production so isolated demo role switching is disabled.
+3. Configure S3 object storage (`S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`) for durable evidence storage.
+4. Start via Docker Compose:
+   ```bash
+   docker compose up -d --build
+   ```
+5. Verify health via `GET /healthz` (`{"status":"ok","database":"connected"}`).
 
-~~~bash
-docker compose up -d --build
-~~~
-
-Use a production .env and a scoped database user.
-
-## Reverse proxy
-
-When Caddy fronts the application, bind the application privately so the plain HTTP port is not exposed directly. Use HTTPS for the public site, especially because browser microphone access normally requires a secure context.
-
-## Production configuration
-
-Set FLASK_ENV=production, a strong SECRET_KEY, COOKIE_SECURE=true, production database credentials and valid Gemini/SMS settings when those integrations are enabled. Disable development OTP shortcuts.
-
-## Operational requirements
-
-Before a public deployment:
-
-- Add login/OTP rate limiting
-- Use object storage for issue photos
-- Configure database backups
-- Monitor AI failure/review rates
-- Rotate secrets
-- Verify SMS delivery and India sender/template requirements
-- Test restore procedures
-- Run the application behind HTTPS
-
-The deployment files do not by themselves prove that TerraSync has been deployed to or validated on a cloud provider.
+## Backup & Restoration
+- Back up MySQL nightly via `mysqldump --single-transaction --routines civicsync > backup.sql`.
+- Back up uploaded evidence directory (`public/uploads/`) or S3 bucket versioning.
+- Test restoration into a staging database and verify `flask --app app db-status`.

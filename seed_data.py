@@ -1,33 +1,22 @@
 """
-TerraSync — dummy data seeder
+CivicSync — Platform Seeder & Demo Dataset Generator
 
-Populates departments, wards, issue_categories, staff, citizens, and issues
-with realistic-looking data that matches schema.sql AND the values the
-frontend (terrasync-admin-app.html) already knows how to render — same
-category ids, ward names, department names, and status vocabulary used by
-CATS / CAT_DEPT / WARD_SLA / STAGES in the app's JS.
+Populates zones, wards (with synthetic GeoJSON boundaries), departments, all 12
+civic categories, isolated demo accounts, staff/field workers/contractors,
+citizens, infrastructure assets, preventive maintenance schedules, SLA policies,
+resources, issues, work orders, AI decisions, escalations, broadcasts, and audit events.
 
 Usage:
-  cp env.example .env       # fill in real DB_* values (same as app.py)
-  pip install -r requirements.txt
-  mysql -u root -p < schema.sql
-  python seed_data.py                # default: 15 staff, 120 citizens, 40 issues
-  python seed_data.py --issues 500 --citizens 200 --staff 20
-  python seed_data.py --reset         # TRUNCATEs issues/citizens/staff/etc. first
-  python seed_data.py --export-xlsx seed_logins.xlsx   # also write plaintext logins
-                                                         # for the accounts just created
-                                                         # (requires: pip install openpyxl)
-
-Idempotency: re-running without --reset is safe for reference tables
-(departments/wards/issue_categories use INSERT ... ON DUPLICATE KEY UPDATE)
-but will add MORE citizens/staff/issues each run, since those don't have a
-natural unique business key to de-dupe on. Use --reset for a clean slate.
+  python seed_data.py --reset
+  python seed_data.py --reset --issues 60 --citizens 80 --staff 18
 """
 
 import argparse
+import json
 import os
 import random
 import string
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -36,6 +25,8 @@ import pymysql.cursors
 from dotenv import load_dotenv
 
 load_dotenv()
+
+from civicsync.config import DEMONSTRATION_WARDS, DEPT_BY_CATEGORY  # noqa: E402
 
 DB_CONFIG = dict(
     host=os.environ.get("DB_HOST", "localhost"),
@@ -47,505 +38,498 @@ DB_CONFIG = dict(
     autocommit=False,
 )
 
-# ---------------------------------------------------------------------------
-# Reference data — mirrors what terrasync-admin-app.html already expects
-# (CATS / CAT_DEPT / WARD_SLA / DEPTS / STAGES). Keep these in sync if the
-# frontend's reference data ever changes.
-# ---------------------------------------------------------------------------
-DEPARTMENTS = ["Sanitation", "Roads", "Electrical", "Water", "Parks", "Health & Enforcement"]
-
-WARDS = [
-    ("Sector 18, Noida", 48),
-    ("Sector 62, Noida", 48),
-    ("Sector 137, Noida", 48),
-    ("Pari Chowk, Greater Noida", 48),
-    ("Alpha 1, Greater Noida", 72),
+DEPARTMENTS = [
+    ("SAN", "Sanitation", "Solid waste collection, street sweeping, and public sanitation"),
+    ("RDS", "Roads", "Road resurfacing, pothole repair, and footpath maintenance"),
+    ("ELC", "Electrical", "Streetlights, feeder pillars, and public electrical safety"),
+    ("WTR", "Water", "Potable water pipelines, valves, and leak repair"),
+    ("DRN", "Drainage & Stormwater", "Stormwater drains, desilting, and flood mitigation"),
+    ("PRK", "Parks", "Horticulture, median greenery, and public parks"),
+    ("HLT", "Health & Enforcement", "Air quality, construction dust, noise, and enforcement"),
+    ("PWD", "Public Works", "Civic structures, signage, shelters, and municipal assets"),
 ]
 
-# (category_id, category_name) — ids match CATS[].id in the frontend
 CATEGORIES = [
-    ("road", "Roads & potholes"),
-    ("waste", "Garbage & waste"),
-    ("water", "Water leakage"),
-    ("light", "Streetlights"),
-    ("drain", "Drainage"),
-    ("green", "Green cover"),
-    ("air", "Air/noise"),
-    ("dump", "Illegal dumping"),
+    ("pothole", "Potholes", "Roads", 24),
+    ("road", "Damaged roads", "Roads", 48),
+    ("light", "Streetlight outages", "Electrical", 24),
+    ("water", "Water leakage", "Water", 24),
+    ("drain", "Drainage problems", "Drainage & Stormwater", 36),
+    ("waste", "Waste accumulation", "Sanitation", 24),
+    ("dump", "Illegal dumping", "Sanitation", 48),
+    ("air", "Air pollution", "Health & Enforcement", 48),
+    ("infra", "Damaged public infrastructure", "Public Works", 72),
+    ("green", "Green space maintenance", "Parks", 72),
+    ("flood", "Flooding", "Drainage & Stormwater", 12),
+    ("sanitation", "Public sanitation", "Sanitation", 24),
 ]
-
-# category_id -> department name, matches CAT_DEPT in the frontend
-CAT_DEPT = {
-    "road": "Roads", "drain": "Roads",
-    "waste": "Sanitation", "dump": "Sanitation",
-    "water": "Water",
-    "light": "Electrical",
-    "green": "Parks",
-    "air": "Health & Enforcement",
-}
-
-STATUSES = ["Reported", "Acknowledged", "InProgress", "Resolved", "Verified"]
-# Weighted so most issues aren't sitting fresh as "Reported" — gives the
-# dashboard KPIs / SLA badges / priority queue something realistic to show.
-STATUS_WEIGHTS = [0.30, 0.20, 0.20, 0.18, 0.12]
-
-SEVERITIES = ["high", "med", "low"]
-SEVERITY_WEIGHTS = [0.25, 0.45, 0.30]
-
-STAFF_ROLES = ["field_officer", "dept_head", "super_admin"]
-STAFF_ROLE_WEIGHTS = [0.75, 0.20, 0.05]
-DUTY_STATUSES = ["available", "onsite", "offduty"]
-DUTY_STATUS_WEIGHTS = [0.5, 0.3, 0.2]
 
 ISSUE_TITLES = {
-    "road": [
-        "Large pothole on {loc}", "Road surface collapsing near {loc}",
-        "Cracked pavement outside {loc}", "Uneven road patch near {loc}",
-    ],
-    "waste": [
-        "Overflowing bin near {loc}", "Garbage not collected at {loc}",
-        "Waste pileup outside {loc}",
-    ],
-    "water": [
-        "Broken water pipe near {loc}", "Water leakage flooding {loc}",
-        "Continuous pipe leak at {loc}",
-    ],
-    "light": [
-        "Streetlight out near {loc}", "Flickering streetlight at {loc}",
-        "Dark stretch near {loc}, no working lights",
-    ],
-    "drain": [
-        "Choked drain near {loc}", "Drain backflow risk at {loc}",
-        "Blocked stormwater drain outside {loc}",
-    ],
-    "green": [
-        "Dying trees on median near {loc}", "Overgrown vegetation blocking path at {loc}",
-        "Fallen branch near {loc}",
-    ],
-    "air": [
-        "Loud generator noise near {loc}", "Construction noise past permitted hours at {loc}",
-        "Smoke/dust nuisance near {loc}",
-    ],
-    "dump": [
-        "Illegal debris dumping behind {loc}", "Construction waste dumped near {loc}",
-        "Unauthorized dumping spotted at {loc}",
-    ],
+    "pothole": ["Deep pothole near {loc}", "Wheel-damaging crater outside {loc}"],
+    "road": ["Road surface collapsing near {loc}", "Broken footpath pavement at {loc}"],
+    "light": ["Streetlight out near {loc}", "Dark stretch with 3 dead poles at {loc}"],
+    "water": ["Burst water main near {loc}", "Continuous pipeline leak outside {loc}"],
+    "drain": ["Choked stormwater drain near {loc}", "Open manhole cover at {loc}"],
+    "waste": ["Overflowing community bin at {loc}", "Uncollected garbage pileup near {loc}"],
+    "dump": ["Illegal construction debris dumped near {loc}", "Unauthorized waste dumping behind {loc}"],
+    "air": ["Open waste burning smoke near {loc}", "Uncontrolled construction dust at {loc}"],
+    "infra": ["Damaged bus shelter railing at {loc}", "Collapsed boundary wall near {loc}"],
+    "green": ["Fallen tree branch blocking lane at {loc}", "Overgrown median shrubs near {loc}"],
+    "flood": ["Severe waterlogging blocking road at {loc}", "Stormwater flooding outside {loc}"],
+    "sanitation": ["Public toilet maintenance failure at {loc}", "Sewerage overflow near {loc}"],
 }
 
 LOCATIONS = [
-    "Sector 12 market", "DPS crossing", "the park gate", "Lane 3", "the community hall",
-    "the bus stand", "Sector 62 market", "the school compound", "the ring road junction",
-    "the metro station exit", "the water tank", "Sector 21 residential block",
+    "Sector 18 Metro Gate 2", "Atta Market Crossing", "Sector 62 IT Park Road",
+    "Electronic City Junction", "Sector 137 Expressway Gate", "Pari Chowk Bus Terminal",
+    "Alpha 1 Commercial Belt", "DPS Crossing", "Community Center Gate", "Water Tank Road",
 ]
 
 DESCRIPTIONS = [
-    "Reported by multiple residents, getting worse by the day.",
-    "Ongoing issue for over a week, needs urgent attention.",
-    "Noticed after last night's rain, blocking part of the road.",
-    "Safety hazard for pedestrians and two-wheelers alike.",
-    "Photo evidence attached, please assign a team soon.",
-    "Same spot flagged before, seems to have recurred.",
-    "Affecting nearby shops and daily commuters.",
-    "Minor for now but likely to worsen without action.",
+    "Reported by commuters; hazardous during evening rush hour.",
+    "Persisting for several days and worsening after recent traffic.",
+    "Poses safety risk to pedestrians, cyclists, and two-wheelers.",
+    "Inspection requested; location confirmed on street map.",
 ]
 
-FIRST_NAMES = [
-    "Aayush", "Priya", "Rohan", "Fatima", "Karan", "Meera", "Ibrahim", "Sneha",
-    "Aditi", "Vikram", "Zara", "Arjun", "Kavya", "Rahul", "Ananya", "Farhan",
-    "Divya", "Sameer", "Neha", "Aman", "Pooja", "Rajesh", "Sunita", "Manoj",
-    "Deepak", "Anita", "Ramesh", "Kavita", "Suresh", "Nisha",
-]
-LAST_NAMES = [
-    "Kumar", "Sharma", "Verma", "Singh", "Gupta", "Yadav", "Tiwari", "Chauhan",
-    "Mehta", "Desai", "Pal", "Ali", "Khan", "Reddy", "Nair", "Iyer", "Joshi",
-    "Malhotra", "Kapoor", "Bansal",
-]
-
-# Approximate real-world centers for each ward. The frontend maps are
-# centered on Sector 62, Noida (28.6229, 77.3640), so seeded issue
-# coordinates need to fall in and around Noida / Greater Noida — not the
-# previous 23.30-23.40N/85.25-85.35E box, which is actually Ranchi.
-WARD_COORDS = {
-    "Sector 18, Noida": (28.5701, 77.3260),
-    "Sector 62, Noida": (28.6229, 77.3640),
-    "Sector 137, Noida": (28.5355, 77.3910),
-    "Pari Chowk, Greater Noida": (28.4744, 77.5040),
-    "Alpha 1, Greater Noida": (28.4780, 77.4980),
-}
-# Jitter radius (in degrees) so points scatter naturally around each
-# ward's center instead of stacking on a single point. ~0.008 deg is
-# roughly under 1km, keeping points within the named ward.
-WARD_COORD_JITTER = 0.008
+FIRST_NAMES = ["Aarav", "Priya", "Rohan", "Fatima", "Karan", "Meera", "Ibrahim", "Sneha", "Vikram", "Ananya", "Rajesh", "Kavita"]
+LAST_NAMES = ["Sharma", "Verma", "Singh", "Gupta", "Tiwari", "Khan", "Nair", "Joshi", "Kapoor", "Bansal"]
 
 
-def rand_name():
-    return f"{random.choice(FIRST_NAMES)} {random.choice(LAST_NAMES)}"
-
-
-def rand_phone():
-    # Indian mobile numbers must start with 6-9 to pass normalize_phone()'s
-    # INDIAN_MOBILE_RE check — a fully random first digit can produce
-    # numbers (e.g. +910123456789) that the app's own OTP validator rejects.
-    first_digit = random.choice("6789")
-    rest = "".join(random.choices(string.digits, k=9))
-    return "+91" + first_digit + rest
-
-
-def weighted_choice(options, weights):
-    return random.choices(options, weights=weights, k=1)[0]
-
-
-def balanced_pool(options, weights, count):
-    """Return `count` values drawn from `options` in proportion to `weights`
-    (largest-remainder rounding), shuffled. Unlike weighted_choice() this
-    guarantees every option shows up at the expected rate even for a small
-    dataset, so a 40-issue demo reliably covers every category/status."""
-    total = float(sum(weights))
-    exact = [count * w / total for w in weights]
-    counts = [int(x) for x in exact]
-    leftovers = sorted(range(len(options)), key=lambda i: exact[i] - counts[i], reverse=True)
-    for i in leftovers[: count - sum(counts)]:
-        counts[i] += 1
-    pool = [o for o, n in zip(options, counts) for _ in range(n)]
-    random.shuffle(pool)
-    return pool
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def hash_pw(plain):
     return bcrypt.hashpw(plain.encode(), bcrypt.gensalt()).decode()
 
 
-def rand_past_datetime(max_days_ago=45):
-    delta = timedelta(
-        days=random.randint(0, max_days_ago),
-        hours=random.randint(0, 23),
-        minutes=random.randint(0, 59),
-    )
-    return datetime.now(timezone.utc).replace(tzinfo=None) - delta
+def rand_phone():
+    return "+91" + random.choice("6789") + "".join(random.choices(string.digits, k=9))
 
 
-# ---------------------------------------------------------------------------
-# Seeding steps
-# ---------------------------------------------------------------------------
 def seed_reference_data(cur):
-    for name in DEPARTMENTS:
+    zone_map = {}
+    for dw in DEMONSTRATION_WARDS:
         cur.execute(
-            "INSERT INTO departments (dept_name) VALUES (%s) "
-            "ON DUPLICATE KEY UPDATE dept_name = dept_name",
-            (name,),
+            "INSERT INTO zones (zone_code, zone_name) VALUES (%s, %s) ON DUPLICATE KEY UPDATE zone_name = VALUES(zone_name)",
+            (dw["zone_code"], dw["zone_name"]),
         )
-    for name, sla in WARDS:
+    cur.execute("SELECT zone_id, zone_code FROM zones")
+    zone_map = {r["zone_code"]: r["zone_id"] for r in cur.fetchall()}
+
+    for code, name, desc in DEPARTMENTS:
+        cur.execute("SELECT dept_id FROM departments WHERE dept_name = %s", (name,))
+        row = cur.fetchone()
+        if row:
+            cur.execute("UPDATE departments SET dept_code = %s, description = %s WHERE dept_id = %s", (code, desc, row["dept_id"]))
+        else:
+            cur.execute("INSERT INTO departments (dept_name, dept_code, description) VALUES (%s, %s, %s)", (name, code, desc))
+
+    for dw in DEMONSTRATION_WARDS:
+        ring = [[pt[1], pt[0]] for pt in dw["polygon"]]
+        geojson = json.dumps({"type": "Polygon", "coordinates": [ring]})
+        zid = zone_map[dw["zone_code"]]
+        cur.execute("SELECT ward_id FROM wards WHERE ward_name = %s", (dw["ward_name"],))
+        wrow = cur.fetchone()
+        if wrow:
+            cur.execute(
+                """UPDATE wards SET zone_id=%s, ward_code=%s, sla_hours=%s,
+                   center_lat=%s, center_lng=%s, boundary_geojson=%s, is_synthetic_boundary=TRUE
+                   WHERE ward_id=%s""",
+                (zid, dw["ward_code"], dw["sla_hours"], dw["center_lat"], dw["center_lng"], geojson, wrow["ward_id"]),
+            )
+        else:
+            cur.execute(
+                """INSERT INTO wards (ward_name, sla_hours, zone_id, ward_code, center_lat, center_lng, boundary_geojson, is_synthetic_boundary)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)""",
+                (dw["ward_name"], dw["sla_hours"], zid, dw["ward_code"], dw["center_lat"], dw["center_lng"], geojson),
+            )
+
+    for cid, cname, dept_name, sla_hrs in CATEGORIES:
         cur.execute(
-            "INSERT INTO wards (ward_name, sla_hours) VALUES (%s, %s) "
-            "ON DUPLICATE KEY UPDATE sla_hours = VALUES(sla_hours)",
-            (name, sla),
-        )
-    for cat_id, cat_name in CATEGORIES:
-        cur.execute(
-            "INSERT INTO issue_categories (category_id, category_name) VALUES (%s, %s) "
-            "ON DUPLICATE KEY UPDATE category_name = VALUES(category_name)",
-            (cat_id, cat_name),
+            """INSERT INTO issue_categories (category_id, category_name, default_dept_name, default_sla_hours)
+               VALUES (%s, %s, %s, %s)
+               ON DUPLICATE KEY UPDATE category_name = VALUES(category_name),
+                 default_dept_name = VALUES(default_dept_name), default_sla_hours = VALUES(default_sla_hours)""",
+            (cid, cname, dept_name, sla_hrs),
         )
 
 
-def fetch_lookup_maps(cur):
+def fetch_maps(cur):
     cur.execute("SELECT dept_id, dept_name FROM departments")
-    dept_by_name = {r["dept_name"]: r["dept_id"] for r in cur.fetchall()}
-    cur.execute("SELECT ward_id, ward_name FROM wards")
-    ward_by_name = {r["ward_name"]: r["ward_id"] for r in cur.fetchall()}
-    return dept_by_name, ward_by_name
+    depts = {r["dept_name"]: r["dept_id"] for r in cur.fetchall()}
+    cur.execute("SELECT ward_id, ward_name, center_lat, center_lng, sla_hours FROM wards")
+    wards = cur.fetchall()
+    return depts, {w["ward_name"]: w for w in wards}
 
 
-def seed_staff(cur, count, dept_by_name, ward_by_name, credentials_out):
+def seed_staff(cur, count, dept_map, ward_map, credentials_out):
+    pw_hash = hash_pw("password123")
+    ward_names = list(ward_map.keys())
+    dept_names = list(dept_map.keys())
     staff_ids = []
-    used_codes = set()
-    for i in range(count):
-        name = rand_name()
-        while True:
-            code = f"EMP-{random.randint(1000, 9999)}"
-            if code not in used_codes:
-                used_codes.add(code)
-                break
-        role = weighted_choice(STAFF_ROLES, STAFF_ROLE_WEIGHTS)
-        dept_name = random.choice(DEPARTMENTS)
-        ward_name = random.choice(WARDS)[0]
-        duty_status = weighted_choice(DUTY_STATUSES, DUTY_STATUS_WEIGHTS)
-        phone = rand_phone()
-        password = "password123"
+
+    # Fixed isolated Demo staff roles for safe Demo Role Switcher
+    demo_accounts = [
+        ("DEMO-ADMIN", "Arjun Mehta (Demo Admin)", "municipal_admin", "Roads", ward_names[0], "available", "governance,sla,escalation"),
+        ("DEMO-SUP", "Priya Nair (Demo Supervisor)", "supervisor", "Electrical", ward_names[1 % len(ward_names)], "available", "streetlight,electrical,triage"),
+        ("DEMO-HEAD", "Vikram Kapoor (Demo Dept Head)", "dept_head", "Roads", ward_names[0], "available", "pothole,road,resurfacing"),
+        ("DEMO-WORK", "Rohan Tiwari (Demo Field Worker)", "field_worker", "Electrical", ward_names[1 % len(ward_names)], "available", "streetlight,pole,wiring"),
+        ("DEMO-WORK2", "Suresh Yadav (Demo Road Crew)", "field_worker", "Roads", ward_names[0], "onsite", "pothole,asphalt,drain"),
+        ("DEMO-AUDIT", "Kavita Joshi (Demo Auditor)", "auditor", "Public Works", ward_names[0], "available", "audit,compliance"),
+        ("DEMO-CONTR", "Metro Infra Contractor", "contractor", "Drainage & Stormwater", ward_names[2 % len(ward_names)], "available", "drain,flood,desilting"),
+    ]
+    for code, name, role, dname, wname, duty, skills in demo_accounts:
+        is_contr = role == "contractor"
         cur.execute(
             """INSERT INTO staff
-               (full_name, employee_code, password_hash, role, phone, dept_id, ward_id, duty_status, is_active)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, TRUE)""",
-            (
-                name, code, hash_pw(password), role, phone,
-                dept_by_name[dept_name], ward_by_name[ward_name], duty_status,
-            ),
+               (full_name, employee_code, password_hash, role, phone, dept_id, ward_id, duty_status, skills_text, is_contractor, contractor_org, is_active)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)""",
+            (name, code, pw_hash, role, rand_phone(), dept_map[dname], ward_map[wname]["ward_id"], duty, skills, is_contr, "Metro Civic Works Pvt Ltd" if is_contr else None),
         )
-        staff_ids.append(cur.lastrowid)
-        credentials_out["staff"].append({
-            "staff_id": cur.lastrowid,
-            "full_name": name,
-            "employee_code": code,
-            "password": password,
-            "role": role,
-            "department": dept_name,
-            "ward": ward_name,
-            "duty_status": duty_status,
-            "phone": phone,
-        })
+        sid = cur.lastrowid
+        staff_ids.append(sid)
+        credentials_out["staff"].append({"employee_code": code, "password": "password123", "role": role, "department": dname, "ward": wname, "full_name": name})
+
+    for idx in range(count):
+        name = f"{random.choice(FIRST_NAMES)} {random.choice(LAST_NAMES)}"
+        code = f"EMP-{1001 + idx}"
+        role = random.choices(["field_worker", "supervisor", "dept_head"], weights=[0.7, 0.2, 0.1], k=1)[0]
+        dname = dept_names[idx % len(dept_names)]
+        wname = ward_names[idx % len(ward_names)]
+        duty = random.choice(["available", "available", "onsite", "offduty"])
+        skills = "pothole,road,drain" if dname in ("Roads", "Drainage & Stormwater") else ("streetlight,electrical" if dname == "Electrical" else "repair,inspection")
+        cur.execute(
+            """INSERT INTO staff
+               (full_name, employee_code, password_hash, role, phone, dept_id, ward_id, duty_status, skills_text, is_active)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)""",
+            (name, code, pw_hash, role, rand_phone(), dept_map[dname], ward_map[wname]["ward_id"], duty, skills),
+        )
+        sid = cur.lastrowid
+        staff_ids.append(sid)
+        credentials_out["staff"].append({"employee_code": code, "password": "password123", "role": role, "department": dname, "ward": wname, "full_name": name})
+
     return staff_ids
 
 
-def seed_citizens(cur, count, ward_by_name, credentials_out):
+def seed_citizens(cur, count, ward_map, credentials_out):
+    pw_hash = hash_pw("password123")
+    ward_names = list(ward_map.keys())
     citizen_ids = []
+
+    # Fixed demo citizen
+    cur.execute(
+        """INSERT INTO citizens (display_name, phone, email, password_hash, is_verified, home_ward_id, points)
+           VALUES (%s, %s, %s, %s, TRUE, %s, 85)""",
+        ("Ananya Sharma (Demo Citizen)", "+919876543210", "demo.citizen@civicsync.demo", pw_hash, ward_map[ward_names[0]]["ward_id"]),
+    )
+    demo_cid = cur.lastrowid
+    cur.execute("INSERT INTO citizen_notification_prefs (citizen_id) VALUES (%s)", (demo_cid,))
+    citizen_ids.append(demo_cid)
+    credentials_out["citizens"].append({"email": "demo.citizen@civicsync.demo", "phone": "+919876543210", "password": "password123", "home_ward": ward_names[0]})
+
     for i in range(count):
-        name = rand_name()
+        name = f"{random.choice(FIRST_NAMES)} {random.choice(LAST_NAMES)}"
         phone = rand_phone()
-        email = f"{name.lower().replace(' ', '.')}{random.randint(1,999)}@example.com"
-        ward_name = random.choice(list(ward_by_name.keys()))
-        ward_id = ward_by_name[ward_name]
-        password = "password123"
+        email = f"citizen.{i+1}@example.com"
+        wname = random.choice(ward_names)
         cur.execute(
-            """INSERT INTO citizens
-               (display_name, phone, email, password_hash, is_verified, home_ward_id, points)
+            """INSERT INTO citizens (display_name, phone, email, password_hash, is_verified, home_ward_id, points)
                VALUES (%s, %s, %s, %s, TRUE, %s, %s)""",
-            (name, phone, email, hash_pw(password), ward_id, random.randint(0, 500)),
+            (name, phone, email, pw_hash, ward_map[wname]["ward_id"], random.randint(10, 220)),
         )
-        citizen_id = cur.lastrowid
-        cur.execute(
-            "INSERT INTO citizen_notification_prefs (citizen_id) VALUES (%s)",
-            (citizen_id,),
-        )
-        citizen_ids.append(citizen_id)
-        credentials_out["citizens"].append({
-            "citizen_id": citizen_id,
-            "display_name": name,
-            "phone": phone,
-            "email": email,
-            "password": password,
-            "home_ward": ward_name,
-        })
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO citizen_notification_prefs (citizen_id) VALUES (%s)", (cid,))
+        citizen_ids.append(cid)
     return citizen_ids
 
 
-def seed_issues(cur, count, citizen_ids, staff_ids, ward_by_name, dept_by_name):
+def seed_assets_and_ops(cur, dept_map, ward_map, staff_ids):
+    asset_ids = []
+    asset_defs = [
+        ("AST-SL-101", "LED Streetlight Pole #101", "streetlight", "Electrical", "Sector 62, Noida", "poor"),
+        ("AST-SL-102", "High-Mast Light #102", "streetlight", "Electrical", "Pari Chowk, Greater Noida", "good"),
+        ("AST-RD-201", "Sector 18 Main Arterial Segment A", "road", "Roads", "Sector 18, Noida", "critical"),
+        ("AST-DR-301", "Sector 137 Stormwater Culvert", "drain", "Drainage & Stormwater", "Sector 137, Noida", "poor"),
+        ("AST-WT-401", "Alpha 1 Feeder Water Valve", "water", "Water", "Alpha 1, Greater Noida", "fair"),
+        ("AST-BN-501", "Sector 18 Market Compactor Bin", "bin", "Sanitation", "Sector 18, Noida", "fair"),
+        ("AST-PK-601", "Sector 62 Central Park Perimeter", "park", "Parks", "Sector 62, Noida", "good"),
+        ("AST-FC-701", "Pari Chowk Bus Shelter", "facility", "Public Works", "Pari Chowk, Greater Noida", "poor"),
+    ]
+    for code, name, atype, dname, wname, cond in asset_defs:
+        w = ward_map[wname]
+        lat = round(float(w["center_lat"]) + random.uniform(-0.005, 0.005), 6)
+        lng = round(float(w["center_lng"]) + random.uniform(-0.005, 0.005), 6)
+        cur.execute(
+            """INSERT INTO infrastructure_assets
+               (asset_code, qr_token, asset_name, asset_type, dept_id, ward_id, latitude, longitude, location_text, condition_status, installed_on, is_demo)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '2023-06-15', TRUE)""",
+            (code, f"CS-QR-{code}", name, atype, dept_map[dname], w["ward_id"], lat, lng, f"{wname} — {name}", cond),
+        )
+        asset_ids.append((cur.lastrowid, w["ward_id"], dept_map[dname], lat, lng))
+
+    # Preventive maintenance schedules (one overdue so "Run due maintenance" generates a WO immediately!)
+    now = utcnow()
+    for idx, (aid, wid, did, _, _) in enumerate(asset_ids[:4]):
+        due = now - timedelta(hours=6) if idx == 0 else now + timedelta(days=idx * 5)
+        cur.execute(
+            """INSERT INTO maintenance_schedules (asset_id, dept_id, ward_id, title, task_description, interval_days, next_due_at, created_by)
+               VALUES (%s, %s, %s, %s, %s, 30, %s, %s)""",
+            (aid, did, wid, f"Scheduled Inspection — Asset #{aid}", "Routine safety, structural, and preventive checklist inspection.", due, staff_ids[0]),
+        )
+
+    # SLA Policies
+    for sev, hrs in [("high", 24), ("med", 48), ("low", 72)]:
+        cur.execute(
+            "INSERT INTO sla_policies (name, severity, target_hours, warning_pct, escalation_role) VALUES (%s, %s, %s, 75, 'supervisor')",
+            (f"City Standard ({sev.upper()})", sev, hrs),
+        )
+
+    # Resources & Contractors
+    res_defs = [
+        ("Pothole Patch Crew Alpha", "team", "Roads", "Sector 18, Noida", "crew", 4, 3, 2500.00),
+        ("Hydraulic Aerial Ladder Truck", "vehicle", "Electrical", "Sector 62, Noida", "vehicle", 2, 2, 1800.00),
+        ("High-Pressure Drain Jetter", "equipment", "Drainage & Stormwater", "Sector 137, Noida", "unit", 3, 2, 2200.00),
+        ("Cold-Mix Asphalt Bags (50kg)", "material", "Roads", "Sector 18, Noida", "bag", 120, 95, 450.00),
+        ("LED Luminaire Fixtures 90W", "material", "Electrical", "Sector 62, Noida", "unit", 45, 38, 1650.00),
+    ]
+    for rname, rtype, dname, wname, ulabel, tot, avail, cost in res_defs:
+        cur.execute(
+            """INSERT INTO resources (resource_name, resource_type, dept_id, ward_id, unit_label, total_qty, available_qty, unit_cost)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+            (rname, rtype, dept_map[dname], ward_map[wname]["ward_id"], ulabel, tot, avail, cost),
+        )
+
     cur.execute(
-        "SELECT COALESCE(MAX(CAST(SUBSTRING(issue_code, 4) AS UNSIGNED)), 2500) AS max_num FROM issues"
+        """INSERT INTO contractors (company_name, contact_name, phone, dept_id, staff_id, license_no)
+           VALUES ('Metro Civic Works Pvt Ltd', 'Rakesh Verma', '+919811223344', %s, %s, 'UP-GN-CTR-2025-88')""",
+        (dept_map["Drainage & Stormwater"], staff_ids[6] if len(staff_ids) > 6 else staff_ids[0]),
     )
-    next_num = cur.fetchone()["max_num"] + 1
+    return asset_ids
 
-    # Staff grouped by department so "assigned" officers make sense for
-    # the issue's category (mirrors CAT_DEPT-based eligibility filtering
-    # in the Work Queue tab's assignment dropdown).
-    cur.execute("SELECT staff_id, dept_id FROM staff WHERE staff_id IN %s", (tuple(staff_ids),))
-    staff_by_dept = {}
-    for row in cur.fetchall():
-        staff_by_dept.setdefault(row["dept_id"], []).append(row["staff_id"])
 
-    # Balanced (not purely random) so a small demo dataset still shows every
-    # category, ward, status and severity.
-    cat_ids = list(CAT_DEPT.keys())
-    cat_pool = balanced_pool(cat_ids, [1] * len(cat_ids), count)
-    ward_pool = balanced_pool([w for w, _ in WARDS], [1] * len(WARDS), count)
-    status_pool = balanced_pool(STATUSES, STATUS_WEIGHTS, count)
-    severity_pool = balanced_pool(SEVERITIES, SEVERITY_WEIGHTS, count)
+def seed_issues_and_work_orders(cur, count, citizen_ids, staff_ids, dept_map, ward_map, asset_ids):
+    cur.execute("SELECT staff_id, dept_id, full_name FROM staff WHERE role IN ('field_worker', 'field_officer', 'contractor')")
+    workers = cur.fetchall()
+    workers_by_dept = {}
+    for w in workers:
+        workers_by_dept.setdefault(w["dept_id"], []).append(w)
+
+    cat_keys = [c[0] for c in CATEGORIES]
+    ward_names = list(ward_map.keys())
+    wo_states = [
+        "Reported", "Under Review", "Accepted", "Assigned",
+        "In Progress", "Awaiting Verification", "Resolved", "Reopened", "Blocked",
+    ]
+    now = utcnow()
 
     for i in range(count):
-        cat_id = cat_pool[i]
-        dept_name = CAT_DEPT[cat_id]
-        dept_id = dept_by_name[dept_name]
-        ward_name = ward_pool[i]
-        ward_id = ward_by_name[ward_name]
+        cat_id = cat_keys[i % len(cat_keys)]
+        dept_name = DEPT_BY_CATEGORY[cat_id]
+        dept_id = dept_map[dept_name]
+        wname = ward_names[i % len(ward_names)]
+        ward = ward_map[wname]
+        sev = random.choices(["high", "med", "low"], weights=[0.28, 0.47, 0.25], k=1)[0]
+        wo_status = wo_states[i % len(wo_states)]
+        # Ensure at least a couple of overdue open WOs for realistic SLA breach dashboard
+        hours_ago = random.randint(55, 110) if i % 7 == 0 else random.randint(2, 60)
+        created_at = now - timedelta(hours=hours_ago)
+        sla_hours = 24 if sev == "high" else (ward["sla_hours"] or 48)
+        sla_due = created_at + timedelta(hours=sla_hours)
 
-        title = random.choice(ISSUE_TITLES[cat_id]).format(loc=random.choice(LOCATIONS))
-        description = random.choice(DESCRIPTIONS)
-        severity = severity_pool[i]
-        status = status_pool[i]
-        citizen_id = random.choice(citizen_ids)
-        created_at = rand_past_datetime()
+        lat = round(float(ward["center_lat"]) + random.uniform(-0.007, 0.007), 6)
+        lng = round(float(ward["center_lng"]) + random.uniform(-0.007, 0.007), 6)
+        loc = random.choice(LOCATIONS)
+        title = random.choice(ISSUE_TITLES[cat_id]).format(loc=loc)
+        desc = random.choice(DESCRIPTIONS)
+        cid = citizen_ids[0] if i < 6 else random.choice(citizen_ids)
 
-        assigned_staff_id = None
-        candidates = staff_by_dept.get(dept_id)
-        # Only assign an officer once the issue has moved past "Reported",
-        # matching how the frontend uses officer=null for fresh reports.
-        if status != "Reported" and candidates:
-            assigned_staff_id = random.choice(candidates)
+        dept_workers = workers_by_dept.get(dept_id) or workers
+        assigned_staff = None
+        if wo_status not in ("Reported", "Under Review", "Accepted") and dept_workers:
+            # Ensure demo field workers always receive realistic assigned tasks
+            if i < 12:
+                demo_match = [w for w in dept_workers if "Demo" in w["full_name"]]
+                assigned_staff = demo_match[0] if demo_match else dept_workers[0]
+            else:
+                assigned_staff = random.choice(dept_workers)
 
-        ward_lat, ward_lng = WARD_COORDS[ward_name]
-        lat = round(ward_lat + random.uniform(-WARD_COORD_JITTER, WARD_COORD_JITTER), 6)
-        lng = round(ward_lng + random.uniform(-WARD_COORD_JITTER, WARD_COORD_JITTER), 6)
-        issue_code = f"TS-{next_num}"
-        next_num += 1
+        issue_status = {
+            "Reported": "Reported",
+            "Under Review": "Under Review",
+            "Accepted": "Acknowledged",
+            "Assigned": "Acknowledged",
+            "In Progress": "InProgress",
+            "Blocked": "InProgress",
+            "Awaiting Verification": "Resolved",
+            "Resolved": "Verified",
+            "Reopened": "Reopened",
+        }[wo_status]
 
+        linked_asset = asset_ids[i % len(asset_ids)][0] if i % 3 == 0 else None
+        reopened_cnt = 1 if wo_status == "Reopened" else 0
+        needs_review = (i % 6 == 0)
+        conf = round(random.uniform(0.35, 0.96), 2)
+        ai_model = "fallback" if i % 8 == 0 else "gemini-2.5-flash"
+
+        issue_code = f"TS-{2501 + i}"
         cur.execute(
             """INSERT INTO issues
-               (issue_code, title, description, category_id, ward_id, severity,
-                status, assigned_staff_id, citizen_id, latitude, longitude,
-                location_text, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+               (issue_code, title, description, category_id, ward_id, dept_id, severity,
+                status, assigned_staff_id, citizen_id, latitude, longitude, location_text,
+                jurisdiction_source, asset_id, reopened_count, corroboration_count,
+                ai_category_id, ai_severity, ai_summary, ai_department, ai_risk,
+                ai_detected_language, ai_confidence, ai_model, ai_processed_at,
+                ai_status, ai_needs_review, is_demo, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s,
+                       %s, %s, %s, %s, %s, %s,
+                       'gps_polygon', %s, %s, %s,
+                       %s, %s, %s, %s, %s,
+                       'English', %s, %s, %s,
+                       %s, %s, TRUE, %s)""",
             (
-                issue_code, title, description, cat_id, ward_id, severity,
-                status, assigned_staff_id, citizen_id, lat, lng,
-                random.choice(LOCATIONS), created_at,
+                issue_code, title, desc, cat_id, ward["ward_id"], dept_id, sev,
+                issue_status, assigned_staff["staff_id"] if assigned_staff else None,
+                cid, lat, lng, loc, linked_asset, reopened_cnt, random.randint(1, 5),
+                cat_id, sev, f"AI triage summary: {title} in {wname}.", dept_name,
+                "Traffic safety" if sev == "high" else "Public service disruption",
+                conf, ai_model, created_at, "failed" if ai_model == "fallback" else "done",
+                needs_review, created_at,
             ),
         )
         issue_id = cur.lastrowid
 
-        # Build a status history trail consistent with the final status,
-        # each entry timestamped after created_at (so ordering makes sense
-        # if you ever query issue_status_history directly).
-        stage_order = STATUSES[: STATUSES.index(status) + 1]
+        # Status history
+        stages = ["Reported"]
+        if issue_status != "Reported":
+            stages.append("Acknowledged")
+        if issue_status in ("InProgress", "Resolved", "Verified", "Reopened"):
+            stages.append("InProgress")
+        if issue_status in ("Resolved", "Verified", "Reopened"):
+            stages.append("Resolved")
+        if issue_status == "Verified":
+            stages.append("Verified")
+        if issue_status == "Reopened":
+            stages.append("Reopened")
+
         ts = created_at
-        for stage in stage_order:
-            ts = ts + timedelta(hours=random.randint(1, 20))
-            cur.execute(
-                "INSERT INTO issue_status_history (issue_id, status, changed_at) VALUES (%s, %s, %s)",
-                (issue_id, stage, min(ts, datetime.now(timezone.utc).replace(tzinfo=None))),
-            )
+        for st in stages:
+            ts = min(now, ts + timedelta(hours=random.randint(1, 8)))
+            cur.execute("INSERT INTO issue_status_history (issue_id, status, changed_at) VALUES (%s, %s, %s)", (issue_id, st, ts))
+
+        wo_code = f"WO-{2501 + i}"
+        cur.execute(
+            """INSERT INTO work_orders
+               (work_order_code, primary_issue_id, dept_id, ward_id, assigned_staff_id, asset_id,
+                title, description, priority, status, latitude, longitude, location_text,
+                sla_due_at, blocker_reason, completion_notes, started_at, completed_at, verified_at, is_demo, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)""",
+            (
+                wo_code, issue_id, dept_id, ward["ward_id"],
+                assigned_staff["staff_id"] if assigned_staff else None, linked_asset,
+                title, desc, sev, wo_status, lat, lng, loc, sla_due,
+                "Waiting for utility clearance" if wo_status == "Blocked" else None,
+                "Site repaired and tested by field crew." if wo_status in ("Awaiting Verification", "Resolved") else None,
+                created_at + timedelta(hours=3) if wo_status in ("In Progress", "Awaiting Verification", "Resolved") else None,
+                created_at + timedelta(hours=14) if wo_status in ("Awaiting Verification", "Resolved") else None,
+                created_at + timedelta(hours=20) if wo_status == "Resolved" else None,
+                created_at,
+            ),
+        )
+        wo_id = cur.lastrowid
+        cur.execute("INSERT INTO work_order_issues (work_order_id, issue_id, link_type) VALUES (%s, %s, 'primary')", (wo_id, issue_id))
+        cur.execute(
+            """INSERT INTO work_order_history (work_order_id, from_status, to_status, actor_type, actor_name, note, changed_at)
+               VALUES (%s, NULL, %s, 'system', 'CivicSync Seeder', %s, %s)""",
+            (wo_id, wo_status, f"Seeded in state {wo_status}", created_at),
+        )
+
+        # AI decision log row
+        cur.execute(
+            """INSERT INTO ai_decisions
+               (recommendation_uuid, issue_id, work_order_id, task_type, model_used, fallback_used,
+                input_summary_json, output_json, confidence_indicator, validation_passed,
+                accepted_decision_json, human_override, latency_ms, status, created_at)
+               VALUES (%s, %s, %s, 'intake_triage', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (
+                str(uuid.uuid4()), issue_id, wo_id, ai_model, ai_model == "fallback",
+                json.dumps({"ward": wname, "has_photo": False}),
+                json.dumps({"category": cat_id, "severity": sev, "department": dept_name}),
+                conf, ai_model != "fallback",
+                json.dumps({"category": cat_id, "severity": sev}),
+                (i % 9 == 0), random.randint(280, 1400),
+                "failed" if ai_model == "fallback" else "done", created_at,
+            ),
+        )
+
+        # Votes & comments for community realism
+        if i % 2 == 0 and len(citizen_ids) > 2:
+            cur.execute("INSERT IGNORE INTO issue_votes (issue_id, citizen_id, vote_type) VALUES (%s, %s, 'up')", (issue_id, citizen_ids[1]))
+            cur.execute("INSERT IGNORE INTO issue_votes (issue_id, citizen_id, vote_type) VALUES (%s, %s, 'confirm_exists')", (issue_id, citizen_ids[2]))
+
+    # Broadcasts
+    cur.execute(
+        """INSERT INTO broadcasts (scope_type, ward_id, alert_type, title, message, created_by_staff_id)
+           VALUES ('city', NULL, 'Advisory', 'Pre-Monsoon Stormwater Drain Inspection',
+                   'Field crews are inspecting primary stormwater drains across Noida and Greater Noida wards this week.', %s)""",
+        (staff_ids[0],),
+    )
 
 
 def reset_tables(cur):
-    # Order matters: children before parents. Reference tables
-    # (departments/wards/issue_categories) are left intact since other
-    # code may depend on stable ids across runs.
     cur.execute("SET FOREIGN_KEY_CHECKS = 0")
-    for table in [
-        "sms_log", "issue_status_history", "issues",
-        "citizen_notification_prefs", "citizens",
-        "staff_otp_codes", "citizen_otp_codes", "sessions",
-        "staff",
+    for tbl in [
+        "audit_events", "ai_decisions", "notifications", "broadcasts", "saved_filters",
+        "escalations", "sla_policies", "maintenance_schedules", "work_order_resources",
+        "resources", "contractors", "issue_evidence", "work_order_history", "work_order_issues",
+        "work_orders", "issue_reopenings", "issue_comments", "issue_followers", "issue_votes",
+        "citizen_drafts", "sms_log", "issue_status_history", "issues", "infrastructure_assets",
+        "citizen_notification_prefs", "citizens", "staff_otp_codes", "citizen_otp_codes",
+        "sessions", "auth_rate_limits", "staff",
     ]:
-        cur.execute(f"TRUNCATE TABLE {table}")
+        cur.execute(f"TRUNCATE TABLE {tbl}")
     cur.execute("SET FOREIGN_KEY_CHECKS = 1")
 
 
-def export_credentials_xlsx(path, credentials):
-    """Write the plaintext login credentials generated during this seeding
-    run to an Excel workbook. Must be called with the SAME `credentials`
-    dict populated during seed_staff/seed_citizens — passwords are hashed
-    before they ever reach the database, so this is the only place they're
-    recoverable after a run."""
-    import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment
-
-    wb = openpyxl.Workbook()
-    header_font = Font(name="Arial", bold=True, color="FFFFFF")
-    header_fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
-    body_font = Font(name="Arial")
-
-    def write_sheet(ws, title, rows, columns):
-        ws.title = title
-        ws.append([label for _, label in columns])
-        for cell in ws[1]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.alignment = Alignment(horizontal="center")
-        for row in rows:
-            ws.append([row[key] for key, _ in columns])
-        for row in ws.iter_rows(min_row=2):
-            for cell in row:
-                cell.font = body_font
-        for col_cells in ws.columns:
-            width = max(len(str(c.value)) if c.value is not None else 0 for c in col_cells) + 3
-            ws.column_dimensions[col_cells[0].column_letter].width = min(width, 40)
-        ws.freeze_panes = "A2"
-
-    ws_staff = wb.active
-    write_sheet(
-        ws_staff, "Staff Logins", credentials["staff"],
-        [
-            ("employee_code", "Employee Code"), ("password", "Password"),
-            ("full_name", "Full Name"), ("role", "Role"),
-            ("department", "Department"), ("ward", "Ward"),
-            ("duty_status", "Duty Status"), ("phone", "Phone"),
-            ("staff_id", "staff_id (DB)"),
-        ],
-    )
-
-    ws_citizens = wb.create_sheet("Citizen Logins")
-    write_sheet(
-        ws_citizens, "Citizen Logins", credentials["citizens"],
-        [
-            ("phone", "Phone"), ("email", "Email"), ("password", "Password"),
-            ("display_name", "Display Name"), ("home_ward", "Home Ward"),
-            ("citizen_id", "citizen_id (DB)"),
-        ],
-    )
-
-    ws_notes = wb.create_sheet("How to log in")
-    notes = [
-        ["TerraSync — seeded login credentials", ""],
-        ["", ""],
-        ["Staff (admin console)", ""],
-        ["1. Go to terrasync-admin-login.html", ""],
-        ["2. Enter the Employee Code + Password from 'Staff Logins'", ""],
-        ["3. An OTP is then required. In dev mode (FLASK_DEBUG=1), the OTP", ""],
-        ["   is printed to the Flask console and returned as dev_otp in", ""],
-        ["   the login response — check there instead of a real SMS.", ""],
-        ["", ""],
-        ["Citizen (citizen app)", ""],
-        ["Option A — Phone + OTP (default tab):", ""],
-        ["  Enter any phone number from 'Citizen Logins'. Development OTPs", ""],
-        ["  are generated per request and returned as dev_otp in the", ""],
-        ["  send-otp response — check there instead of a real SMS.", ""],
-        ["Option B — Email + Password:", ""],
-        ["  Use the Email + Password columns from 'Citizen Logins'.", ""],
-        ["", ""],
-        ["All seeded passwords are 'password123' — change before any real deployment.", ""],
-    ]
-    for r in notes:
-        ws_notes.append(r)
-    for cell in ws_notes["A"]:
-        cell.font = body_font
-    ws_notes["A1"].font = Font(name="Arial", bold=True, size=13)
-    ws_notes.column_dimensions["A"].width = 70
-
-    wb.save(path)
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Seed TerraSync with dummy data.")
-    parser.add_argument("--staff", type=int, default=15, help="number of staff/officers to create")
-    parser.add_argument("--citizens", type=int, default=120, help="number of citizens to create")
-    parser.add_argument("--issues", type=int, default=40, help="number of issues to create")
-    parser.add_argument("--reset", action="store_true", help="truncate existing data first")
-    parser.add_argument(
-        "--export-xlsx", metavar="PATH", default=None,
-        help="write an Excel workbook of the plaintext login credentials generated "
-             "this run (e.g. --export-xlsx seed_logins.xlsx). Requires openpyxl.",
-    )
+    parser = argparse.ArgumentParser(description="Seed CivicSync database.")
+    parser.add_argument("--staff", type=int, default=14)
+    parser.add_argument("--citizens", type=int, default=40)
+    parser.add_argument("--issues", type=int, default=48)
+    parser.add_argument("--reset", action="store_true")
     args = parser.parse_args()
 
     conn = pymysql.connect(**DB_CONFIG)
-    credentials = {"staff": [], "citizens": []}
+    creds = {"staff": [], "citizens": []}
     try:
         with conn.cursor() as cur:
             if args.reset:
-                print("Resetting existing data...")
+                print("Resetting tables...")
                 reset_tables(cur)
-
-            print("Seeding reference data (departments, wards, categories)...")
+            print("Seeding zones, wards, departments, and categories...")
             seed_reference_data(cur)
-            dept_by_name, ward_by_name = fetch_lookup_maps(cur)
+            dept_map, ward_map = fetch_maps(cur)
 
-            print(f"Seeding {args.staff} staff...")
-            staff_ids = seed_staff(cur, args.staff, dept_by_name, ward_by_name, credentials)
+            print(f"Seeding demo roles + {args.staff} staff...")
+            staff_ids = seed_staff(cur, args.staff, dept_map, ward_map, creds)
 
-            print(f"Seeding {args.citizens} citizens...")
-            citizen_ids = seed_citizens(cur, args.citizens, ward_by_name, credentials)
+            print(f"Seeding demo citizen + {args.citizens} citizens...")
+            citizen_ids = seed_citizens(cur, args.citizens, ward_map, creds)
 
-            print(f"Seeding {args.issues} issues...")
-            seed_issues(cur, args.issues, citizen_ids, staff_ids, ward_by_name, dept_by_name)
+            print("Seeding infrastructure assets, maintenance schedules, SLA policies, and resources...")
+            asset_ids = seed_assets_and_ops(cur, dept_map, ward_map, staff_ids)
+
+            print(f"Seeding {args.issues} issues, work orders, AI decisions, and community activity...")
+            seed_issues_and_work_orders(cur, args.issues, citizen_ids, staff_ids, dept_map, ward_map, asset_ids)
 
         conn.commit()
-        print("Done. All changes committed.")
-
-        if args.export_xlsx:
-            export_credentials_xlsx(args.export_xlsx, credentials)
-            print(f"Login credentials written to {args.export_xlsx}")
+        print("Done! Demo accounts created:")
+        for s in creds["staff"][:7]:
+            print(f"  Staff {s['employee_code']} ({s['role']}) / password123")
+        print("  Citizen demo.citizen@civicsync.demo (+919876543210) / password123")
     except Exception:
         conn.rollback()
-        print("Error — rolled back, no changes were saved.")
         raise
     finally:
         conn.close()

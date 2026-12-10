@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CivicSync — Municipal Command Center</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"/>
+<link rel="stylesheet" href="/assets/css/civicsync.css">
+<style>
+  .cmd-layout { display: grid; grid-template-columns: 230px 1fr; min-height: calc(100vh - 54px); }
+  .cmd-layout.collapsed { grid-template-columns: 58px 1fr; }
+  @media (max-width: 960px) { .cmd-layout { grid-template-columns: 1fr; } .cmd-sidebar { display: none; } }
+
+  .cmd-topbar {
+    position: sticky; top: 0; z-index: 120; background: var(--bg-nav); color: #F8FAFC;
+    padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    border-bottom: 1px solid #1E293B;
+  }
+  .cmd-sidebar {
+    background: var(--bg-elevated); border-right: 1px solid var(--border);
+    padding: 12px 8px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    padding: 8px 10px; border-radius: var(--radius-md); border: none; background: transparent;
+    color: var(--ink-soft); font-size: 13px; font-weight: 500; cursor: pointer;
+  }
+  .nav-item:hover { background: var(--bg-subtle); color: var(--ink); }
+  .nav-item.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  .cmd-layout.collapsed .nav-label { display: none; }
+
+  .cmd-main { padding: 16px 20px 60px; min-width: 0; }
+  .cmd-view { display: none; }
+  .cmd-view.active { display: block; }
+
+  .kpi-strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 16px; }
+  @media (max-width: 1120px) { .kpi-strip { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 600px) { .kpi-strip { grid-template-columns: repeat(2, 1fr); } }
+  .kpi-box { padding: 12px 14px; border-top: 3px solid var(--accent); }
+  .kpi-box.crit { border-top-color: var(--crit); }
+  .kpi-box.warn { border-top-color: var(--warn); }
+  .kpi-box.ok { border-top-color: var(--ok); }
+  .kpi-box .val { font-family: var(--font-display); font-size: 22px; font-weight: 700; }
+  .kpi-box .lbl { font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); text-transform: uppercase; }
+
+  .split-ops { display: grid; grid-template-columns: 1.25fr 0.95fr; gap: 14px; align-items: start; }
+  @media (max-width: 1100px) { .split-ops { grid-template-columns: 1fr; } }
+  .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+  .filter-bar .select, .filter-bar .input { width: auto; min-width: 130px; padding: 6px 8px; font-size: 12.5px; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  #ops-mini-map { height: 220px; border-bottom: 1px solid var(--border); }
+  #geo-main-map { height: 480px; border-radius: var(--radius-lg); border: 1px solid var(--border); }
+  .inspector-body { padding: 14px; max-height: 76vh; overflow-y: auto; }
+  .copilot-log { max-height: 360px; overflow-y: auto; padding: 12px; background: var(--bg-subtle); border-radius: var(--radius-md); margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#cmd-main">Skip to command workspace</a>
+<div id="demo-banner-host"></div>
+
+<header class="cmd-topbar">
+  <div style="display:flex;align-items:center;gap:12px;">
+    <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-sidebar" style="color:#E2E8F0;" aria-label="Toggle sidebar">☰</button>
+    <a class="cs-brand" href="/" style="color:#fff;">
+      <span class="cs-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.8"/></svg></span>
+      <span><span class="cs-brand-title" style="display:block;color:#fff;">CivicSync Command</span><span class="cs-brand-sub" style="color:#94A3B8;" id="staff-role-sub">Municipal Operations</span></span>
+    </a>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <button type="button" class="btn btn-outline btn-sm" data-open-palette style="background:#131D2D;color:#E2E8F0;border-color:#334155;" data-i18n="cmd_palette_hint">Search (Ctrl+K)</button>
+    <select class="select" data-lang-select aria-label="Language" style="width:auto;padding:4px 8px;font-size:12px;background:#131D2D;color:#E2E8F0;border-color:#334155;">
+      <option value="en">EN</option>
+      <option value="hi">हिन्दी</option>
+    </select>
+    <button type="button" class="btn btn-outline btn-sm" data-theme-toggle style="background:#131D2D;color:#E2E8F0;border-color:#334155;">Dark Mode</button>
+    <a class="btn btn-outline btn-sm" href="/field" style="background:#131D2D;color:#5EEAD4;border-color:#334155;">Field View</a>
+    <button type="button" class="btn btn-ghost btn-sm" id="btn-staff-logout" style="color:#CBD5E1;" data-i18n="sign_out">Sign out</button>
+  </div>
+</header>
+
+<div class="cmd-layout" id="cmd-layout">
+  <aside class="cmd-sidebar" aria-label="Command Center Navigation">
+    <button type="button" class="nav-item active" data-view="overview"><span class="mono">01</span><span class="nav-label" data-i18n="cmd_overview">Command Overview</span></button>
+    <button type="button" class="nav-item" data-view="workspace"><span class="mono">02</span><span class="nav-label" data-i18n="cmd_workspace">Operations Workspace</span></button>
+    <button type="button" class="nav-item" data-view="geospatial"><span class="mono">03</span><span class="nav-label" data-i18n="cmd_geospatial">Geospatial Intelligence</span></button>
+    <button type="button" class="nav-item" data-view="ai-trust"><span class="mono">04</span><span class="nav-label" data-i18n="cmd_ai_trust">AI Trust Center</span></button>
+    <button type="button" class="nav-item" data-view="pulse"><span class="mono">05</span><span class="nav-label" data-i18n="cmd_pulse">City Pulse &amp; Risk</span></button>
+    <button type="button" class="nav-item" data-view="assets"><span class="mono">06</span><span class="nav-label" data-i18n="cmd_assets">Assets &amp; Maintenance</span></button>
+    <button type="button" class="nav-item" data-view="workforce"><span class="mono">07</span><span class="nav-label" data-i18n="cmd_workforce">Workforce &amp; Resources</span></button>
+    <button type="button" class="nav-item" data-view="copilot"><span class="mono">08</span><span class="nav-label" data-i18n="cmd_copilot">CivicSync Copilot</span></button>
+    <button type="button" class="nav-item" data-view="audit"><span class="mono">09</span><span class="nav-label" data-i18n="cmd_audit">Audit Log</span></button>
+    <button type="button" class="nav-item" data-view="settings"><span class="mono">10</span><span class="nav-label" data-i18n="cmd_settings">SLA &amp; Settings</span></button>
+  </aside>
+
+  <main id="cmd-main" class="cmd-main">
+    <!-- 01. OVERVIEW -->
+    <section class="cmd-view active" id="view-overview">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h1 style="font-size:20px;">Municipal Operations Command Center</h1>
+          <div class="mono" style="font-size:11.5px;color:var(--ink-muted);" id="drilldown-breadcrumb">Scope: City-wide (Noida &amp; Greater Noida)</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-refresh-cmd">Refresh Live Data</button>
+      </div>
+      <div class="kpi-strip" id="ov-kpis"></div>
+
+      <div class="grid-2" style="margin-bottom:16px;">
+        <div class="panel">
+          <div class="panel-head"><h2>Active SLA Escalations</h2><span class="pill pill-overdue" id="ov-esc-count">0</span></div>
+          <div id="ov-escalations" class="panel-pad" style="max-height:260px;overflow-y:auto;"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Zone → Ward Drill-Down</h2><span class="mono" style="font-size:11px;color:var(--ink-muted);">Click ward to inspect queue</span></div>
+          <div class="table-scroll" style="border:none;max-height:260px;"><table class="cs-table"><thead><tr><th>Ward</th><th>Open</th><th>Resolved</th><th>SLA %</th></tr></thead><tbody id="ov-wards"></tbody></table></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Department Throughput &amp; Backlog</h2></div>
+        <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Department</th><th>Total</th><th>Reported</th><th>In Progress</th><th>Resolved</th><th>Verified</th></tr></thead><tbody id="ov-depts"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 02. SPLIT-PANEL OPERATIONS WORKSPACE -->
+    <section class="cmd-view" id="view-workspace">
+      <div class="panel panel-pad" style="margin-bottom:14px;">
+        <div class="filter-bar">
+          <input id="f-q" class="input" placeholder="Search WO-*, TS-*, title, ward..." style="min-width:200px;">
+          <select id="f-ward" class="select"><option value="">All Wards</option></select>
+          <select id="f-dept" class="select"><option value="">All Departments</option></select>
+          <select id="f-status" class="select">
+            <option value="">All Statuses</option>
+            <option>Reported</option><option>Under Review</option><option>Accepted</option>
+            <option>Assigned</option><option>In Progress</option><option>Awaiting Verification</option>
+            <option>Resolved</option><option>Reopened</option><option>Escalated</option><option>Blocked</option>
+          </select>
+          <select id="f-priority" class="select">
+            <option value="">All Priorities</option>
+            <option value="critical">Critical</option><option value="high">High</option><option value="med">Medium</option><option value="low">Low</option>
+          </select>
+          <select id="f-sla" class="select">
+            <option value="">All SLA</option>
+            <option value="overdue">Overdue</option><option value="duesoon">Due Soon</option><option value="ontrack">On Track</option>
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;"><input type="checkbox" id="f-review"> AI Needs Review</label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-apply-filters">Filter</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-save-filter">Save Preset</button>
+          <select id="saved-filters-select" class="select" aria-label="Saved filter presets"><option value="">Saved Presets...</option></select>
+        </div>
+      </div>
+
+      <div class="split-ops">
+        <div class="panel">
+          <div class="panel-head"><h2>Work Order Queue</h2><span class="mono" style="font-size:11px;" id="wo-queue-count">0</span></div>
+          <div class="table-scroll" style="border:none;max-height:72vh;">
+            <table class="cs-table">
+              <thead><tr><th>Work Order</th><th>Ward / Dept</th><th>Priority</th><th>Status</th><th>SLA</th><th>Worker</th></tr></thead>
+              <tbody id="wo-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="panel" aria-label="Selected Work Order Inspector">
+          <div class="panel-head">
+            <h2 id="insp-title">Work Order Inspector</h2>
+            <span class="mono" style="font-size:11px;" id="insp-code">Select a row</span>
+          </div>
+          <div id="ops-mini-map"></div>
+          <div class="inspector-body" id="insp-body">
+            <div style="color:var(--ink-muted);font-size:13px;">Select any work order from the queue to inspect AI triage decisions, worker recommendations, SLA controls, before/after evidence, and lifecycle history.</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 03. GEOSPATIAL INTELLIGENCE -->
+    <section class="cmd-view" id="view-geospatial">
+      <div class="panel panel-pad" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2 style="font-size:17px;">Urban Geospatial Intelligence</h2>
+          <div style="font-size:12px;color:var(--ink-soft);">Synthetic demonstration boundaries labeled; clustered &amp; viewport-filtered issues.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="geo-mode" class="select" style="width:auto;" aria-label="Map intelligence mode">
+            <option value="active">1. Active Civic Issues</option>
+            <option value="critical">2. Critical Incidents</option>
+            <option value="sla_violations">3. SLA Violations</option>
+            <option value="hotspots">4. Infrastructure Hotspots (Heatmap)</option>
+            <option value="dept_workload">5. Department Workload</option>
+            <option value="resolved">6. Recently Resolved</option>
+            <option value="recurring">7. Recurring Maintenance Problems</option>
+            <option value="field_ops">8. Field Operations Active</option>
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;"><input type="checkbox" id="geo-toggle-assets" checked> Show Assets</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;"><input type="checkbox" id="geo-toggle-heat"> Heatmap Layer</label>
+        </div>
+      </div>
+      <div class="grid-2" style="grid-template-columns:1.5fr 0.75fr;">
+        <div id="geo-main-map"></div>
+        <div class="panel panel-pad" style="max-height:480px;overflow-y:auto;">
+          <h3 style="font-size:14px;margin-bottom:10px;">Spatial Hotspot Clusters</h3>
+          <div id="geo-clusters"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. EXPLAINABLE AI TRUST CENTER -->
+    <section class="cmd-view" id="view-ai-trust">
+      <div class="kpi-strip" id="ai-kpis"></div>
+      <div class="panel panel-pad" style="margin-bottom:14px;">
+        <strong>Transparency &amp; Calibration Notice:</strong> <span id="ai-cal-note" style="color:var(--ink-soft);"></span>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>AI Recommendation &amp; Override Audit Trail</h2></div>
+        <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Ticket</th><th>Task</th><th>Model</th><th>Indicator</th><th>Status</th><th>Override</th><th>Action</th></tr></thead><tbody id="ai-decisions-body"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 05. CITY PULSE & PREDICTIVE RISK -->
+    <section class="cmd-view" id="view-pulse">
+      <div class="grid-2" style="margin-bottom:16px;">
+        <div class="panel panel-pad" id="pulse-summary-card"></div>
+        <div class="panel panel-pad" id="pulse-formula-card"></div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>Heuristic Recurrence &amp; Risk Indicators</h2></div>
+          <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Ward</th><th>Category</th><th>14d Surge</th><th>Reopened</th><th>Risk Score</th><th>Recommendation</th></tr></thead><tbody id="risk-hotspots-body"></tbody></table></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Ward Maintenance Burden</h2></div>
+          <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Ward</th><th>Open</th><th>Resolved</th><th>Reopened</th><th>Avg Hrs</th></tr></thead><tbody id="pulse-wards-body"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06. INFRASTRUCTURE ASSETS & PREVENTIVE MAINTENANCE -->
+    <section class="cmd-view" id="view-assets">
+      <div class="grid-2" style="margin-bottom:16px;">
+        <div class="panel panel-pad">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h2 style="font-size:15px;">Preventive Maintenance Schedules</h2>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-run-maintenance">Run Due Maintenance</button>
+          </div>
+          <div id="maint-list"></div>
+        </div>
+        <div class="panel panel-pad">
+          <h2 style="font-size:15px;margin-bottom:10px;">Register New Infrastructure Asset</h2>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <input id="ast-name" class="input" placeholder="Asset name">
+            <select id="ast-type" class="select">
+              <option value="streetlight">Streetlight</option><option value="road">Road</option>
+              <option value="drain">Drain</option><option value="bin">Public Bin</option>
+              <option value="water">Water Main</option><option value="park">Park</option><option value="facility">Facility</option>
+            </select>
+            <input id="ast-lat" class="input" type="number" step="0.0001" value="28.6229" placeholder="Latitude">
+            <input id="ast-lng" class="input" type="number" step="0.0001" value="77.3640" placeholder="Longitude">
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px;" id="btn-add-asset">Add Asset + Generate QR</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Municipal Infrastructure Asset Registry</h2></div>
+        <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Code / QR</th><th>Asset</th><th>Type</th><th>Ward</th><th>Condition</th><th>Linked Issues</th><th>Action</th></tr></thead><tbody id="assets-table-body"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 07. WORKFORCE, RESOURCES & BROADCASTS -->
+    <section class="cmd-view" id="view-workforce">
+      <div class="grid-2" style="margin-bottom:16px;">
+        <div class="panel">
+          <div class="panel-head"><h2>Field Workforce &amp; Contractors</h2></div>
+          <div class="table-scroll" style="border:none;max-height:340px;"><table class="cs-table"><thead><tr><th>Name</th><th>Role / Dept</th><th>Status</th><th>Active Load</th><th>Resolved</th></tr></thead><tbody id="wf-officers-body"></tbody></table></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Equipment, Vehicles &amp; Materials</h2></div>
+          <div class="table-scroll" style="border:none;max-height:340px;"><table class="cs-table"><thead><tr><th>Resource</th><th>Type</th><th>Dept</th><th>Available</th><th>Unit Cost</th></tr></thead><tbody id="wf-resources-body"></tbody></table></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="panel panel-pad">
+          <h2 style="font-size:15px;margin-bottom:10px;">Send Municipal Broadcast</h2>
+          <div class="field"><label for="bc-ward">Target Scope</label><select id="bc-ward" class="select"><option value="">City-wide</option></select></div>
+          <div class="field"><label for="bc-type">Type</label><select id="bc-type" class="select"><option>Advisory</option><option>Alert</option><option>Update</option></select></div>
+          <div class="field"><label for="bc-title">Headline</label><input id="bc-title" class="input" placeholder="e.g. Scheduled water line maintenance"></div>
+          <div class="field"><label for="bc-msg">Message</label><textarea id="bc-msg" class="textarea"></textarea></div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-send-bc">Publish Broadcast</button>
+        </div>
+        <div class="panel panel-pad">
+          <h2 style="font-size:15px;margin-bottom:10px;">Published Broadcasts</h2>
+          <div id="bc-history" style="max-height:320px;overflow-y:auto;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 08. CIVICSYNC COPILOT -->
+    <section class="cmd-view" id="view-copilot">
+      <div class="panel panel-pad">
+        <h2 style="font-size:17px;margin-bottom:4px;">CivicSync Operational Copilot</h2>
+        <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 12px;">Grounded strictly in authorized, parameterized MySQL queries. Cites real issue and work order IDs.</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;" id="copilot-prompts">
+          <button type="button" class="btn btn-outline btn-sm" data-cq="Which wards have the most overdue issues?">Overdue wards</button>
+          <button type="button" class="btn btn-outline btn-sm" data-cq="Which department has the largest unresolved backlog?">Department backlog</button>
+          <button type="button" class="btn btn-outline btn-sm" data-cq="Summarize today's critical incidents and open escalations.">Critical &amp; escalations</button>
+          <button type="button" class="btn btn-outline btn-sm" data-cq="Which work orders require immediate attention?">Immediate attention</button>
+        </div>
+        <div class="copilot-log" id="copilot-log"><div style="color:var(--ink-muted);font-size:13px;">Ask an operational question below...</div></div>
+        <div style="display:flex;gap:8px;">
+          <input id="copilot-input" class="input" placeholder="Ask CivicSync Copilot about wards, escalations, backlogs, or work orders...">
+          <button type="button" class="btn btn-primary" id="btn-copilot-ask">Ask Copilot</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 09. AUDIT LOG -->
+    <section class="cmd-view" id="view-audit">
+      <div class="panel">
+        <div class="panel-head"><h2>Append-Oriented Operational Audit Log</h2><span class="mono" style="font-size:11px;color:var(--ink-muted);">Read-only operational history</span></div>
+        <div class="table-scroll" style="border:none;"><table class="cs-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Entity</th><th>Reason</th></tr></thead><tbody id="audit-body"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 10. SLA & SETTINGS -->
+    <section class="cmd-view" id="view-settings">
+      <div class="grid-2">
+        <div class="panel panel-pad">
+          <h2 style="font-size:15px;margin-bottom:10px;">Ward SLA Targets (Persisted in MySQL)</h2>
+          <div id="settings-wards-list"></div>
+        </div>
+        <div class="panel panel-pad">
+          <h2 style="font-size:15px;margin-bottom:10px;">Configured SLA Policies</h2>
+          <div id="settings-policies-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+<script src="/assets/js/civicsync-core.js"></script>
+<script src="/assets/js/command-center.js"></script>
+</body>
+</html>

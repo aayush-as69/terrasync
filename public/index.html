@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CivicSync — Intelligence for Better Cities</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="/assets/css/civicsync.css">
+<style>
+  .landing-nav {
+    position: sticky; top: 0; z-index: 100; background: rgba(246, 247, 245, 0.92);
+    backdrop-filter: blur(10px); border-bottom: 1px solid var(--border);
+  }
+  [data-theme="dark"] .landing-nav { background: rgba(11, 17, 24, 0.92); }
+  .nav-inner { max-width: 1220px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .nav-links { display: flex; align-items: center; gap: 20px; font-size: 13px; font-weight: 500; color: var(--ink-soft); }
+  @media (max-width: 820px) { .nav-links { display: none; } }
+
+  .container { max-width: 1220px; margin: 0 auto; padding: 0 24px; }
+  .hero { padding: 56px 0 44px; display: grid; grid-template-columns: 1.05fr 1.15fr; gap: 36px; align-items: center; }
+  @media (max-width: 960px) { .hero { grid-template-columns: 1fr; padding: 36px 0; } }
+  .eyebrow { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-ink); margin-bottom: 12px; display: inline-flex; align-items: center; gap: 8px; }
+  .hero h1 { font-size: clamp(32px, 4.4vw, 48px); line-height: 1.08; margin-bottom: 16px; }
+  .hero p.lead { font-size: 16px; color: var(--ink-soft); max-width: 540px; margin: 0 0 24px; line-height: 1.6; }
+  .hero-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 28px; }
+
+  .live-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; border-top: 1px solid var(--border); padding-top: 18px; }
+  @media (max-width: 600px) { .live-strip { grid-template-columns: repeat(2, 1fr); } }
+  .live-kpi .v { font-family: var(--font-display); font-size: 22px; font-weight: 700; }
+  .live-kpi .l { font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); text-transform: uppercase; }
+
+  .preview-shell { border: 1px solid var(--border-strong); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
+  .preview-bar { background: var(--bg-nav); color: #E2E8F0; padding: 9px 14px; display: flex; align-items: center; justify-content: space-between; font-family: var(--font-mono); font-size: 11px; }
+  #hero-map { height: 340px; width: 100%; background: var(--bg-subtle); }
+  .preview-footer { padding: 10px 14px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-soft); flex-wrap: wrap; gap: 8px; }
+
+  .section { padding: 52px 0; border-top: 1px solid var(--border); }
+  .section-label { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-ink); margin-bottom: 8px; }
+  .section h2 { font-size: clamp(22px, 3vw, 30px); margin-bottom: 10px; }
+  .section .sub { color: var(--ink-soft); max-width: 660px; margin-bottom: 26px; font-size: 14.5px; }
+
+  .lifecycle-track { display: grid; grid-template-columns: repeat(11, minmax(95px, 1fr)); gap: 6px; overflow-x: auto; padding-bottom: 6px; }
+  .lc-step { padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); }
+  .lc-step .idx { font-family: var(--font-mono); font-size: 10px; color: var(--accent-ink); }
+  .lc-step .nm { font-weight: 600; font-size: 12px; margin-top: 2px; }
+
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+  @media (max-width: 860px) { .grid-3, .grid-2 { grid-template-columns: 1fr; } }
+
+  .module-card { padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); }
+  .module-card h3 { font-size: 16px; margin-bottom: 8px; }
+  .module-card p { font-size: 13.5px; color: var(--ink-soft); margin: 0 0 12px; }
+  .module-list { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink-soft); }
+  .module-list li { margin-bottom: 4px; }
+
+  .walkthrough-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .wt-panel { padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center; }
+  @media (max-width: 760px) { .wt-panel { grid-template-columns: 1fr; } }
+
+  .demo-modal-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 16px; }
+  @media (max-width: 560px) { .demo-modal-grid { grid-template-columns: 1fr; } }
+  .role-tile { text-align: left; padding: 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); cursor: pointer; }
+  .role-tile:hover { border-color: var(--accent); background: var(--bg-subtle); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<div id="demo-banner-host"></div>
+
+<header class="landing-nav">
+  <div class="nav-inner">
+    <a class="cs-brand" href="/">
+      <span class="cs-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>
+      </span>
+      <span>
+        <span class="cs-brand-title" style="display:block;">CivicSync</span>
+        <span class="cs-brand-sub" data-i18n="brand_tagline">Intelligence for Better Cities</span>
+      </span>
+    </a>
+
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#lifecycle">Lifecycle</a>
+      <a href="#platform">Platform</a>
+      <a href="#ai-trust">AI Accountability</a>
+      <a href="#walkthrough">Walkthrough</a>
+      <a href="/transparency">Public Portal</a>
+    </nav>
+
+    <div style="display:flex;align-items:center;gap:8px;">
+      <select class="select" data-lang-select aria-label="Language" style="width:auto;padding:5px 8px;font-size:12px;">
+        <option value="en">EN</option>
+        <option value="hi">हिन्दी</option>
+      </select>
+      <button type="button" class="btn btn-outline btn-sm" data-theme-toggle>Dark Mode</button>
+      <a class="btn btn-outline btn-sm" href="/citizen/login">Citizen Sign In</a>
+      <a class="btn btn-primary btn-sm" href="/staff/login">Municipal Console</a>
+    </div>
+  </div>
+</header>
+
+<main id="main" class="container">
+  <!-- 1. Hero & Interactive Civic Operations Preview -->
+  <section class="hero">
+    <div>
+      <div class="eyebrow">CIVICSYNC MUNICIPAL OPERATING SYSTEM</div>
+      <h1>The operating system for better cities.</h1>
+      <p class="lead">CivicSync connects citizens, municipal teams and intelligent infrastructure systems to transform civic complaints into measurable action.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/transparency">Explore CivicSync</a>
+        <button type="button" class="btn btn-outline" id="open-demo-launcher">Launch Interactive Demo</button>
+        <a class="btn btn-ghost" href="/citizen/login">Report an Issue</a>
+      </div>
+      <div class="live-strip" aria-label="Live platform database metrics">
+        <div class="live-kpi"><div class="v" id="st-total">—</div><div class="l">Recorded Issues</div></div>
+        <div class="live-kpi"><div class="v" id="st-resolved">—</div><div class="l">Closed / Verified</div></div>
+        <div class="live-kpi"><div class="v" id="st-wards">—</div><div class="l">Active Wards</div></div>
+        <div class="live-kpi"><div class="v" id="st-assets">—</div><div class="l">Tracked Assets</div></div>
+      </div>
+    </div>
+
+    <div class="preview-shell" aria-label="Interactive Civic Operations Preview">
+      <div class="preview-bar">
+        <span>LIVE CITY INTELLIGENCE MAP · NOIDA &amp; GREATER NOIDA</span>
+        <span class="pill pill-ontrack">REAL DATABASE STATE</span>
+      </div>
+      <div id="hero-map"></div>
+      <div class="preview-footer">
+        <span>Boundaries shown are synthetic demonstration polygons for Noida/Greater Noida wards.</span>
+        <a href="/transparency" class="mono">Open Public Transparency Portal →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. The Civic Maintenance Problem -->
+  <section class="section">
+    <div class="section-label">02 · The Operational Challenge</div>
+    <h2>Why traditional civic portals stall after intake.</h2>
+    <p class="sub">Most municipal complaint forms stop at a ticket number. Descriptions are ambiguous, reports go to the wrong ward or department, duplicates fragment crew dispatch, and completions go unverified.</p>
+    <div class="grid-3">
+      <div class="module-card">
+        <h3>Jurisdiction &amp; Routing Drift</h3>
+        <p>Routing issues by a resident's home address rather than the physical incident location misroutes field crews across ward boundaries.</p>
+      </div>
+      <div class="module-card">
+        <h3>Opaque Field Execution</h3>
+        <p>Without dedicated work orders, SLA countdowns, and blocker tracking, citizen reports pile up with no accountability trail.</p>
+      </div>
+      <div class="module-card">
+        <h3>Unverified Closures</h3>
+        <p>Marking a ticket resolved when a worker leaves the site ignores recurring failures. True closure requires evidence and citizen verification.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Complete Issue Resolution Lifecycle -->
+  <section class="section" id="lifecycle">
+    <div class="section-label">03 · End-to-End Persistence</div>
+    <h2>Complete 11-stage issue resolution lifecycle.</h2>
+    <p class="sub">Every transition is enforced by backend state machines, persisted in MySQL work orders, and logged to an append-oriented audit trail.</p>
+    <div class="lifecycle-track">
+      <div class="lc-step"><div class="idx">01</div><div class="nm">Report</div></div>
+      <div class="lc-step"><div class="idx">02</div><div class="nm">Validate</div></div>
+      <div class="lc-step"><div class="idx">03</div><div class="nm">Classify</div></div>
+      <div class="lc-step"><div class="idx">04</div><div class="nm">Locate</div></div>
+      <div class="lc-step"><div class="idx">05</div><div class="nm">Prioritize</div></div>
+      <div class="lc-step"><div class="idx">06</div><div class="nm">Route</div></div>
+      <div class="lc-step"><div class="idx">07</div><div class="nm">Assign</div></div>
+      <div class="lc-step"><div class="idx">08</div><div class="nm">Resolve</div></div>
+      <div class="lc-step"><div class="idx">09</div><div class="nm">Verify</div></div>
+      <div class="lc-step"><div class="idx">10</div><div class="nm">Analyze</div></div>
+      <div class="lc-step"><div class="idx">11</div><div class="nm">Prevent</div></div>
+    </div>
+  </section>
+
+  <!-- 4 & 5 & 6 & 7 & 8 & 9. Platform Modules -->
+  <section class="section" id="platform">
+    <div class="section-label">04–09 · Unified Municipal Architecture</div>
+    <h2>Purpose-built workspaces for every municipal stakeholder.</h2>
+    <p class="sub">Citizens, supervisors, department heads, field crews, contractors, and auditors operate on one shared system of record.</p>
+    <div class="grid-3">
+      <div class="module-card">
+        <h3>04 · Citizen Experience Platform</h3>
+        <p>Multimodal intake with photo analysis, voice input (EN/HI), map pin confirmation, draft saving, and duplicate checking before submission.</p>
+        <ul class="module-list">
+          <li>Before-and-after repair comparison</li>
+          <li>Citizen confirmation or reopening with evidence</li>
+          <li>Follow, corroborate, and track SLA windows</li>
+        </ul>
+      </div>
+      <div class="module-card">
+        <h3>05 · Municipal Command Center</h3>
+        <p>Split-panel operations workspace with drill-down from City to Zone, Ward, Department, Issue, and Work Order.</p>
+        <ul class="module-list">
+          <li>Saved multi-criteria filter presets</li>
+          <li>Validated work-order state machine &amp; duplicate merges</li>
+          <li>Ctrl/Cmd+K command palette across records</li>
+        </ul>
+      </div>
+      <div class="module-card" id="ai-trust">
+        <h3>06 · AI Intelligence &amp; Trust Center</h3>
+        <p>Google Gemini provides advisory triage, duplicate signals, and repair evidence review inside a strict server validation sandbox.</p>
+        <ul class="module-list">
+          <li>Every recommendation &amp; human override logged</li>
+          <li>Deterministic local fallback if Gemini is offline</li>
+          <li>CivicSync Copilot grounded in parameterized queries</li>
+        </ul>
+      </div>
+      <div class="module-card">
+        <h3>07 · Infrastructure Intelligence</h3>
+        <p>Persistent asset registry with QR lookup, preventive maintenance schedules, City Pulse health index, and spatial hotspot clusters.</p>
+        <ul class="module-list">
+          <li>Idempotent preventive work order generation</li>
+          <li>8 selectable geospatial intelligence map modes</li>
+          <li>Transparent heuristic recurrence risk scoring</li>
+        </ul>
+      </div>
+      <div class="module-card">
+        <h3>08 · Field Operations Workspace</h3>
+        <p>Mobile-first crew workspace to accept tasks, start site work, report blockers, allocate resources, and upload repair photos.</p>
+        <ul class="module-list">
+          <li>Intelligent worker scoring with factor explanations</li>
+          <li>Offline task cache &amp; queued sync on reconnect</li>
+          <li>Contractor scoping to assigned work orders only</li>
+        </ul>
+      </div>
+      <div class="module-card">
+        <h3>09 · Public Transparency Portal</h3>
+        <p>Live accountability dashboard publishing ward SLA compliance, department turnaround, and anonymized public issue activity.</p>
+        <ul class="module-list">
+          <li>Personal contact info &amp; internal notes omitted</li>
+          <li>Approximate rounded public coordinates</li>
+          <li>Real-time municipal advisories and broadcasts</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10. Interactive Product Walkthrough -->
+  <section class="section" id="walkthrough">
+    <div class="section-label">10 · Interactive Product Walkthrough</div>
+    <h2>Trace a real civic workflow end-to-end.</h2>
+    <div class="walkthrough-tabs" id="wt-tabs">
+      <button type="button" class="btn btn-primary btn-sm" data-wt="intake">1. Intake &amp; Jurisdiction</button>
+      <button type="button" class="btn btn-outline btn-sm" data-wt="triage">2. AI Triage &amp; Work Order</button>
+      <button type="button" class="btn btn-outline btn-sm" data-wt="field">3. Field Repair &amp; Evidence</button>
+      <button type="button" class="btn btn-outline btn-sm" data-wt="verify">4. Citizen Verification</button>
+    </div>
+    <div class="wt-panel" id="wt-panel"></div>
+  </section>
+
+  <!-- 11. Architecture & Trust -->
+  <section class="section">
+    <div class="section-label">11 · Architecture &amp; Security Guarantees</div>
+    <h2>Built for institutional accountability and graceful resilience.</h2>
+    <div class="grid-2">
+      <div class="module-card">
+        <h3>Deterministic Authority Over AI</h3>
+        <p>Gemini never executes SQL or modifies records directly. Its JSON outputs are constrained to live MySQL enums, checked against trust thresholds, and backed by deterministic local classification if APIs fail or time out.</p>
+      </div>
+      <div class="module-card">
+        <h3>Security, Privacy &amp; Auditability</h3>
+        <p>Server-side session cookies with CSRF/Origin checks, magic-byte image verification, sliding-window rate limits, role &amp; department scoping, and an append-oriented `audit_events` trail for every operational mutation.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 12. Final CTA -->
+  <section class="section" style="text-align:center;padding-bottom:64px;">
+    <h2>Operate your city on verifiable data.</h2>
+    <p class="sub" style="margin:8px auto 22px;">Explore the live demonstration sandbox across Citizen, Supervisor, Municipal Admin, and Field Worker roles.</p>
+    <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary" id="open-demo-launcher-2">Launch Interactive Demo</button>
+      <a class="btn btn-outline" href="/transparency">View Public Transparency Portal</a>
+    </div>
+  </section>
+</main>
+
+<!-- Interactive Demo Role Modal -->
+<div class="cs-modal-backdrop" id="demo-modal" role="dialog" aria-modal="true" aria-label="Launch Interactive Demo">
+  <div class="cs-palette" style="width:min(580px,94vw);">
+    <div class="panel-head">
+      <h3>Launch Isolated Interactive Demo</h3>
+      <button type="button" class="btn btn-ghost btn-sm" id="close-demo-modal">&times;</button>
+    </div>
+    <div style="padding:12px 16px 0;font-size:12.5px;color:var(--ink-soft);">
+      Choose a role to enter the isolated demonstration environment populated with seeded Noida/Greater Noida data:
+    </div>
+    <div class="demo-modal-grid" id="demo-role-grid">
+      <div class="skeleton" style="height:68px;"></div>
+      <div class="skeleton" style="height:68px;"></div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/assets/js/civicsync-core.js"></script>
+<script>
+const CS = window.CivicSync;
+
+const WT_DATA = {
+  intake: {
+    title: 'Citizen submits photo + location outside residential ward',
+    body: 'Citizens attach photos, speak or type in English/Hindi, and confirm the pin on an interactive map. CivicSync resolves the responsible jurisdiction from the incident coordinates—not the citizen\'s home ward.',
+    meta: 'POST /api/issues/preview → resolve_jurisdiction(lat, lng) → find_duplicate_candidates()'
+  },
+  triage: {
+    title: 'Gemini advisory triage creates a tracked Work Order',
+    body: 'Gemini classifies category, severity, department, and duplicate probability. The server validates enums, creates a linked WO-* record with SLA deadlines, and logs the decision in the AI Trust Center.',
+    meta: 'POST /api/issues → ai_decisions + work_orders + sla_policies + audit_events'
+  },
+  field: {
+    title: 'Field worker accepts task, repairs asset, uploads evidence',
+    body: 'Supervisors assign workers using transparent workload/skill/proximity recommendations. Field crews accept, start, report blockers or offline updates, and submit repair photos to Awaiting Verification.',
+    meta: 'POST /api/field/tasks/<id>/complete → Awaiting Verification + analyze_repair_evidence()'
+  },
+  verify: {
+    title: 'Citizen compares before/after evidence & confirms or reopens',
+    body: 'A worker\'s completion never auto-closes the ticket. The citizen inspects before-and-after photos, rates the fix to close as Verified/Resolved, or reopens with a reason and new evidence.',
+    meta: 'POST /api/issues/<id>/verify | POST /api/issues/<id>/reopen → audit_events'
+  }
+};
+
+function renderWt(key) {
+  const d = WT_DATA[key] || WT_DATA.intake;
+  document.querySelectorAll('#wt-tabs button').forEach((b) => {
+    const active = b.dataset.wt === key;
+    b.className = `btn btn-sm ${active ? 'btn-primary' : 'btn-outline'}`;
+  });
+  document.getElementById('wt-panel').innerHTML = `
+    <div>
+      <h3 style="margin-bottom:8px;">${CS.escapeHtml(d.title)}</h3>
+      <p style="color:var(--ink-soft);margin:0;">${CS.escapeHtml(d.body)}</p>
+    </div>
+    <div class="panel panel-pad" style="background:var(--bg-subtle);">
+      <div style="font-size:11px;font-family:var(--font-mono);color:var(--ink-muted);margin-bottom:6px;">EXECUTION PIPELINE</div>
+      <div class="mono" style="font-size:12px;color:var(--accent-ink);word-break:break-word;">${CS.escapeHtml(d.meta)}</div>
+    </div>`;
+}
+document.getElementById('wt-tabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-wt]');
+  if (btn) renderWt(btn.dataset.wt);
+});
+renderWt('intake');
+
+async function loadLandingData() {
+  try {
+    const stats = await CS.apiFetch('/api/public/landing-stats');
+    document.getElementById('st-total').textContent = stats.total_issues ?? 0;
+    document.getElementById('st-resolved').textContent = stats.resolved_issues ?? 0;
+    document.getElementById('st-wards').textContent = stats.wards_covered ?? 0;
+    document.getElementById('st-assets').textContent = stats.tracked_assets ?? 0;
+  } catch (_) {}
+
+  if (typeof L === 'undefined') return;
+  const map = L.map('hero-map', { scrollWheelZoom: false }).setView([28.55, 77.41], 11);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap', maxZoom: 18
+  }).addTo(map);
+  try {
+    const wards = await CS.apiFetch('/api/geo/wards');
+    L.geoJSON(wards, {
+      style: { color: '#0D9488', weight: 1.5, fillOpacity: 0.08 },
+      onEachFeature: (f, layer) => {
+        layer.bindTooltip(`${f.properties.ward_name} (${f.properties.open_issues} open)`, { sticky: true });
+      }
+    }).addTo(map);
+    const pub = await CS.apiFetch('/api/public/transparency');
+    (pub.issues || []).slice(0, 60).forEach((i) => {
+      if (i.approx_lat == null || i.approx_lng == null) return;
+      const color = i.status === 'Verified' || i.status === 'Resolved' ? '#16A34A' : (i.severity === 'high' ? '#DC2626' : '#D97706');
+      L.circleMarker([Number(i.approx_lat), Number(i.approx_lng)], {
+        radius: i.severity === 'high' ? 7 : 5,
+        color: '#fff', weight: 1.5, fillColor: color, fillOpacity: 0.88
+      }).addTo(map).bindPopup(`<strong>${CS.escapeHtml(i.issue_code)}</strong><br>${CS.escapeHtml(i.title)}<br>${CS.escapeHtml(i.ward_name || '')} · ${CS.escapeHtml(i.status)}`);
+    });
+  } catch (_) {}
+}
+
+async function openDemoModal() {
+  const modal = document.getElementById('demo-modal');
+  modal.classList.add('open');
+  const grid = document.getElementById('demo-role-grid');
+  try {
+    const data = await CS.apiFetch('/api/demo/roles');
+    if (!data.enabled) {
+      grid.innerHTML = '<div style="padding:12px;">Demo mode is disabled in this environment.</div>';
+      return;
+    }
+    const items = [];
+    if (data.citizens && data.citizens[0]) {
+      items.push({
+        title: 'Citizen Portal',
+        sub: data.citizens[0].display_name,
+        payload: { actor_type: 'citizen', citizen_id: data.citizens[0].citizen_id }
+      });
+    }
+    (data.staff || []).slice(0, 5).forEach((s) => {
+      items.push({
+        title: s.role.replace('_', ' ').toUpperCase(),
+        sub: `${s.full_name} · ${s.dept_name || 'City'}`,
+        payload: { actor_type: 'staff', employee_code: s.employee_code }
+      });
+    });
+    grid.innerHTML = items.map((it, idx) => `
+      <button type="button" class="role-tile" data-idx="${idx}">
+        <div style="font-weight:700;font-size:13px;color:var(--accent-ink);">${CS.escapeHtml(it.title)}</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:3px;">${CS.escapeHtml(it.sub)}</div>
+      </button>`).join('');
+    grid.querySelectorAll('.role-tile').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const it = items[Number(btn.dataset.idx)];
+        const res = await CS.apiFetch('/api/demo/switch', { method: 'POST', body: JSON.stringify(it.payload) });
+        location.href = res.redirect;
+      });
+    });
+  } catch (err) {
+    grid.innerHTML = `<div style="padding:12px;color:var(--crit);">${CS.escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById('open-demo-launcher').addEventListener('click', openDemoModal);
+document.getElementById('open-demo-launcher-2').addEventListener('click', openDemoModal);
+document.getElementById('close-demo-modal').addEventListener('click', () => document.getElementById('demo-modal').classList.remove('open'));
+
+CS.initDemoBar('demo-banner-host');
+loadLandingData();
+</script>
+</body>
+</html>

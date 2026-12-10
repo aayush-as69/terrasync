@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+!env.example
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+public/uploads/
+*.xlsx
+node_modules/
+.DS_Store
+Thumbs.db

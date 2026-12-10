@@ -1,35 +1,19 @@
-# TerraSync Testing
+# CivicSync — Testing & Quality Assurance
 
-## Automated tests
+## Automated Test Suite
+Run all unit, AI evaluation, and MySQL integration tests:
+```bash
+python -m pytest tests -v
+```
 
-Run the current offline suite with:
-
-~~~bash
-python -m unittest discover -s tests -v
-~~~
-
-The trust-layer tests are designed to run without a live database, network or Gemini key.
-
-## What is covered
-
-The AI trust tests exercise schema re-validation, invalid category/department values, hallucinated duplicate identifiers, fallback-model behavior, provider failures, timeout handling, prompt-injection quoting, confidence gating and human-review decisions.
-
-## Manual smoke test
-
-1. Citizen login.
-2. Text complaint.
-3. Photo and GPS submission.
-4. Browser voice input.
-5. Gemini success path.
-6. Gemini-disabled/fallback path.
-7. Low-confidence review path.
-8. Duplicate candidate behavior.
-9. Staff assignment.
-10. Status transitions through Verified.
-11. Citizen verification.
-12. SMS console provider.
-13. Twilio path only when a real test account is configured.
-
-## Test boundary
-
-The current unit suite is strongest around the Gemini trust policy. Expand endpoint/database integration tests before treating TerraSync as production-ready.
+### Coverage Areas
+1. **`tests/test_gemini_service.py` (24 tests):** Schema enum validation, confidence clamping, hallucinated duplicate filtering, fallback model failover, timeout configuration, prompt-injection escaping, and trust policy gates.
+2. **`tests/test_ai_eval_dataset.py`:** Representative evaluation dataset covering clear reports, wrong citizen category overrides, low-confidence ambiguity, duplicate matches, Hinglish multilingual input, non-civic spam, prompt-injection attacks, and offline fallback behavior.
+3. **`tests/test_civicsync_integration.py` (MySQL integration):**
+   - `/healthz` and security headers
+   - CSRF cross-origin blocking
+   - Magic-byte image upload validation (spoofed `.jpg` rejection)
+   - Flagship E2E streetlight workflow (location-derived ward jurisdiction, work order creation, invalid state-jump rejection, worker recommendation & assignment, field worker RBAC, repair evidence submission, citizen reopen & verification, audit log)
+   - Community corroboration deduplication & transparency PII omission
+   - CivicSync Copilot grounding, confirmation gate, and idempotent preventive maintenance generation
+4. **`tests/test_e2e_browser.py` (Playwright):** Live Chromium verification across Landing, Transparency, Citizen Portal, Command Center (Overview, Split-panel Workspace, Geospatial Map, AI Trust Center, City Pulse, Copilot, `Ctrl+K` Palette), and Mobile Field Worker Workspace.

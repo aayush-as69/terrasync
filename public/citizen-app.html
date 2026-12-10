@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CivicSync — Citizen Portal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="/assets/css/civicsync.css">
+<style>
+  .cit-header { position: sticky; top: 0; z-index: 90; background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
+  .cit-header-inner { max-width: 1220px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .cit-nav { max-width: 1220px; margin: 0 auto; padding: 0 20px; display: flex; gap: 4px; overflow-x: auto; border-top: 1px solid var(--border); }
+  .cit-tab { background: none; border: none; border-bottom: 2px solid transparent; padding: 10px 14px; font-weight: 600; font-size: 13px; color: var(--ink-soft); cursor: pointer; white-space: nowrap; }
+  .cit-tab.active { color: var(--accent-ink); border-bottom-color: var(--accent); }
+  .cit-main { max-width: 1220px; margin: 20px auto; padding: 0 20px 64px; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  .report-layout { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; align-items: start; }
+  @media (max-width: 920px) { .report-layout { grid-template-columns: 1fr; } }
+  .cat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  @media (max-width: 600px) { .cat-grid { grid-template-columns: repeat(2, 1fr); } }
+  .cat-tile {
+    padding: 9px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+    background: var(--bg-elevated); cursor: pointer; font-size: 12px; font-weight: 600; text-align: center; color: var(--ink-soft);
+  }
+  .cat-tile.selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+  .sev-group { display: flex; gap: 8px; }
+  .sev-btn { flex: 1; padding: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--ink-soft); }
+  .sev-btn.selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+
+  #picker-map { height: 240px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); margin-top: 8px; }
+  #community-map { height: 420px; border-radius: var(--radius-lg); border: 1px solid var(--border); }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+  @media (max-width: 720px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+  .timeline-row { display: flex; gap: 6px; overflow-x: auto; padding: 10px 0; }
+  .tl-node { flex: 1; min-width: 95px; padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-subtle); font-size: 11px; }
+  .tl-node.current { border-color: var(--accent); background: var(--accent-soft); }
+  .photo-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .photo-thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div id="demo-banner-host"></div>
+
+<header class="cit-header">
+  <div class="cit-header-inner">
+    <a class="cs-brand" href="/">
+      <span class="cs-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.8"/></svg></span>
+      <span><span class="cs-brand-title" style="display:block;">CivicSync</span><span class="cs-brand-sub" data-i18n="brand_tagline">Intelligence for Better Cities</span></span>
+    </a>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-outline btn-sm" data-open-palette data-i18n="cmd_palette_hint">Search (Ctrl+K)</button>
+      <select class="select" data-lang-select aria-label="Language" style="width:auto;padding:5px 8px;font-size:12px;">
+        <option value="en">EN</option>
+        <option value="hi">हिन्दी</option>
+      </select>
+      <button type="button" class="btn btn-outline btn-sm" data-theme-toggle>Dark Mode</button>
+      <span class="pill pill-ontrack" id="cit-user-badge">Citizen</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-logout" data-i18n="sign_out">Sign out</button>
+    </div>
+  </div>
+  <nav class="cit-nav" aria-label="Citizen workspace sections">
+    <button type="button" class="cit-tab active" data-tab="report" data-i18n="nav_report">Report Issue</button>
+    <button type="button" class="cit-tab" data-tab="myreports" data-i18n="nav_myreports">My Reports</button>
+    <button type="button" class="cit-tab" data-tab="community" data-i18n="nav_community">Community</button>
+    <button type="button" class="cit-tab" data-tab="map" data-i18n="nav_map">City Map</button>
+    <button type="button" class="cit-tab" data-tab="notifications" data-i18n="nav_notifications">Notifications</button>
+    <button type="button" class="cit-tab" data-tab="profile" data-i18n="nav_profile">Profile</button>
+  </nav>
+</header>
+
+<main id="main" class="cit-main">
+  <!-- REPORT TAB -->
+  <section class="tab-pane active" id="tab-report">
+    <div class="report-layout">
+      <div class="panel panel-pad">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+          <h1 style="font-size:20px;" data-i18n="report_heading">Report a Civic Issue</h1>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-save-draft" data-i18n="save_draft">Save Draft</button>
+            <select id="drafts-select" class="select" style="width:auto;padding:4px 8px;font-size:12px;" aria-label="Load saved draft"><option value="">Load draft...</option></select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>1. Category (or let CivicSync AI recommend)</label>
+          <div class="cat-grid" id="cat-grid"></div>
+        </div>
+
+        <div class="field">
+          <label for="in-title">2. Issue Headline</label>
+          <input id="in-title" class="input" type="text" placeholder="e.g. Streetlight pole #101 out outside Sector 62 gate">
+        </div>
+
+        <div class="field">
+          <label for="in-desc">3. Description &amp; Voice Input (EN / HI)</label>
+          <div style="display:flex;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="vc-speak">Speak Complaint</button>
+            <select id="vc-lang" class="select" style="width:auto;padding:4px 8px;font-size:12px;" aria-label="Voice language">
+              <option value="en-IN">English (en-IN)</option>
+              <option value="hi-IN">हिन्दी (hi-IN)</option>
+            </select>
+            <span id="vc-status" class="mono" style="font-size:11.5px;color:var(--ink-muted);align-self:center;"></span>
+          </div>
+          <textarea id="in-desc" class="textarea" placeholder="Describe the problem, safety risk, and nearby landmark..."></textarea>
+        </div>
+
+        <div class="field">
+          <label>4. Suggested Severity</label>
+          <div class="sev-group" id="sev-group">
+            <button type="button" class="sev-btn" data-sev="low">Low</button>
+            <button type="button" class="sev-btn selected" data-sev="med">Medium</button>
+            <button type="button" class="sev-btn" data-sev="high">High / Safety Risk</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="in-photos">5. Photo Evidence (up to 5 JPG/PNG/WEBP images)</label>
+          <input id="in-photos" class="input" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+          <div class="photo-thumbs" id="photo-thumbs"></div>
+        </div>
+
+        <div class="field">
+          <label for="in-asset-qr">6. Infrastructure Asset Code / QR (optional)</label>
+          <div style="display:flex;gap:8px;">
+            <input id="in-asset-qr" class="input mono" type="text" placeholder="e.g. AST-SL-101">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-lookup-qr">Verify Asset</button>
+          </div>
+          <div id="asset-qr-result" style="font-size:12px;color:var(--accent-ink);margin-top:4px;"></div>
+        </div>
+
+        <div class="field">
+          <label for="in-loc">7. Issue Location (determines responsible ward jurisdiction)</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="in-loc" class="input" style="flex:1;min-width:200px;" type="text" placeholder="Click map pin or tap Use GPS">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-gps">Use My GPS</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap;">
+            <select id="in-ward-confirm" class="select" style="flex:1;" aria-label="Confirm responsible ward">
+              <option value="">Auto-detect ward from issue coordinates</option>
+            </select>
+            <span id="loc-coords-badge" class="mono" style="font-size:11px;color:var(--ink-muted);">Click map to place pin</span>
+          </div>
+          <div id="picker-map" aria-label="Interactive location picker map"></div>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+          <button type="button" class="btn btn-secondary" id="btn-preview-ai" data-i18n="analyze_preview">Analyze &amp; Check Duplicates</button>
+          <button type="button" class="btn btn-primary" id="btn-submit-report" data-i18n="submit_report">Confirm &amp; Submit Report</button>
+        </div>
+      </div>
+
+      <!-- RIGHT: AI Pre-Submit Preview, Missing Info, Jurisdiction & Duplicate Check -->
+      <aside class="panel panel-pad">
+        <h2 style="font-size:16px;margin-bottom:6px;">Intake Intelligence &amp; Submission Preview</h2>
+        <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 14px;">Review Gemini recommendations, responsible ward jurisdiction, and nearby duplicate reports before submitting. You can correct any field on the left.</p>
+
+        <div id="preview-box" class="panel panel-pad" style="background:var(--bg-subtle);margin-bottom:14px;">
+          <div style="font-size:12.5px;color:var(--ink-muted);">Click <strong>Analyze &amp; Check Duplicates</strong> to inspect AI recommendations, missing details, and jurisdiction routing.</div>
+        </div>
+
+        <div id="dup-panel" style="display:none;margin-bottom:14px;">
+          <h3 style="font-size:13.5px;margin-bottom:8px;color:var(--warn-ink);">Potential Duplicate Reports Nearby</h3>
+          <div id="dup-list"></div>
+        </div>
+
+        <div id="submitted-receipt" style="display:none;"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- MY REPORTS TAB -->
+  <section class="tab-pane" id="tab-myreports">
+    <div class="kpi-grid" id="my-kpis"></div>
+    <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;" id="my-filter-chips">
+      <button type="button" class="btn btn-primary btn-sm" data-myf="all">All</button>
+      <button type="button" class="btn btn-outline btn-sm" data-myf="active">Active</button>
+      <button type="button" class="btn btn-outline btn-sm" data-myf="verify">Awaiting Verification</button>
+      <button type="button" class="btn btn-outline btn-sm" data-myf="verified">Verified</button>
+      <button type="button" class="btn btn-outline btn-sm" data-myf="reopened">Reopened</button>
+    </div>
+    <div id="my-reports-list"></div>
+  </section>
+
+  <!-- COMMUNITY TAB -->
+  <section class="tab-pane" id="tab-community">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;" id="comm-cat-filters"></div>
+      <select id="comm-sort" class="select" style="width:auto;" aria-label="Sort community reports">
+        <option value="recent">Most Recent</option>
+        <option value="upvotes">Most Corroborated</option>
+      </select>
+    </div>
+    <div id="comm-list"></div>
+  </section>
+
+  <!-- MAP TAB -->
+  <section class="tab-pane" id="tab-map">
+    <div class="panel panel-pad">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h2 style="font-size:16px;">City Civic Issues Map</h2>
+        <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">Public coordinates rounded for citizen privacy</span>
+      </div>
+      <div id="community-map"></div>
+    </div>
+  </section>
+
+  <!-- NOTIFICATIONS TAB -->
+  <section class="tab-pane" id="tab-notifications">
+    <div class="panel panel-pad">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h2 style="font-size:16px;">Notification Center</h2>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-read-all">Mark all read</button>
+      </div>
+      <div id="notif-list"></div>
+    </div>
+  </section>
+
+  <!-- PROFILE TAB -->
+  <section class="tab-pane" id="tab-profile">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;">
+      <div class="panel panel-pad">
+        <h2 style="font-size:16px;margin-bottom:12px;">Citizen Profile</h2>
+        <div class="field"><label for="prof-name">Display Name</label><input id="prof-name" class="input" type="text"></div>
+        <div class="field"><label for="prof-ward">Home Ward (default profile reference only)</label><select id="prof-ward" class="select"></select></div>
+        <div class="field"><label>Civic Points</label><div id="prof-points" class="mono" style="font-size:18px;font-weight:700;">0</div></div>
+        <button type="button" class="btn btn-primary" id="btn-save-profile">Save Profile &amp; Preferences</button>
+      </div>
+      <div class="panel panel-pad">
+        <h2 style="font-size:16px;margin-bottom:12px;">Notification Preferences</h2>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;text-transform:none;font-size:13px;"><input type="checkbox" id="pref-status"> Status changes on my reports</label>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;text-transform:none;font-size:13px;"><input type="checkbox" id="pref-replies"> Officer responses &amp; comments</label>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;text-transform:none;font-size:13px;"><input type="checkbox" id="pref-nearby"> Nearby incident alerts</label>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;text-transform:none;font-size:13px;"><input type="checkbox" id="pref-ward"> Ward &amp; city announcements</label>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/assets/js/civicsync-core.js"></script>
+<script>
+const CS = window.CivicSync;
+CS.initDemoBar('demo-banner-host');
+
+let categories = [];
+let wards = [];
+let selectedCat = 'pothole';
+let selectedSev = 'med';
+let pickedLat = 28.6229;
+let pickedLng = 77.3640;
+let pinPlaced = false;
+let citizenOverride = false;
+let pickerMap = null;
+let pickerMarker = null;
+let communityMap = null;
+let communityLayer = null;
+let myIssues = [];
+let feedIssues = [];
+let myFilter = 'all';
+let commCat = 'all';
+
+function activateTab(tab) {
+  document.querySelectorAll('.cit-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + tab));
+  if (tab === 'report' && pickerMap) setTimeout(() => pickerMap.invalidateSize(), 60);
+  if (tab === 'map') setTimeout(initCommunityMap, 60);
+  if (tab === 'notifications') loadNotifications();
+}
+document.querySelectorAll('.cit-tab').forEach((b) => b.addEventListener('click', () => activateTab(b.dataset.tab)));
+
+CS.initCommandPalette([
+  { title: 'Report a Civic Issue', subtitle: 'Intake form & AI preview', code: 'TAB', onSelect: () => activateTab('report') },
+  { title: 'My Submitted Reports', subtitle: 'Track timelines & verify fixes', code: 'TAB', onSelect: () => activateTab('myreports') },
+  { title: 'Community Feed', subtitle: 'Confirm & follow nearby issues', code: 'TAB', onSelect: () => activateTab('community') },
+  { title: 'Public Transparency Portal', subtitle: 'City-wide accountability view', code: 'PORTAL', url: '/transparency' },
+]);
+
+function initPickerMap() {
+  if (typeof L === 'undefined' || pickerMap) return;
+  pickerMap = L.map('picker-map').setView([pickedLat, pickedLng], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(pickerMap);
+  pickerMap.on('click', (e) => {
+    setPickedCoords(e.latlng.lat, e.latlng.lng, 'Map pin');
+  });
+}
+
+function setPickedCoords(lat, lng, label) {
+  pickedLat = Number(lat.toFixed(6));
+  pickedLng = Number(lng.toFixed(6));
+  pinPlaced = true;
+  document.getElementById('loc-coords-badge').textContent = `${pickedLat}, ${pickedLng}`;
+  if (!document.getElementById('in-loc').value.trim()) {
+    document.getElementById('in-loc').value = `${label} (${pickedLat.toFixed(4)}, ${pickedLng.toFixed(4)})`;
+  }
+  if (pickerMap) {
+    if (!pickerMarker) pickerMarker = L.marker([pickedLat, pickedLng], { draggable: true }).addTo(pickerMap);
+    else pickerMarker.setLatLng([pickedLat, pickedLng]);
+    pickerMarker.on('dragend', () => {
+      const ll = pickerMarker.getLatLng();
+      setPickedCoords(ll.lat, ll.lng, 'Adjusted pin');
+    });
+    pickerMap.panTo([pickedLat, pickedLng]);
+  }
+}
+
+document.getElementById('btn-gps').addEventListener('click', () => {
+  if (!navigator.geolocation) { CS.toast('Geolocation not supported', 'err'); return; }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => { setPickedCoords(pos.coords.latitude, pos.coords.longitude, 'GPS location'); CS.toast('GPS coordinates captured'); },
+    () => CS.toast('Unable to obtain GPS; click the map to place the pin', 'warn'),
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+});
+
+document.getElementById('in-photos').addEventListener('change', (e) => {
+  const thumbs = document.getElementById('photo-thumbs');
+  thumbs.innerHTML = '';
+  Array.from(e.target.files || []).slice(0, 5).forEach((f) => {
+    const img = document.createElement('img');
+    img.src = URL.createObjectURL(f);
+    img.alt = f.name;
+    thumbs.appendChild(img);
+  });
+});
+
+document.getElementById('sev-group').addEventListener('click', (e) => {
+  const b = e.target.closest('.sev-btn');
+  if (!b) return;
+  selectedSev = b.dataset.sev;
+  citizenOverride = true;
+  document.querySelectorAll('.sev-btn').forEach((x) => x.classList.toggle('selected', x === b));
+});
+
+// Web Speech API (EN / HI)
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let vcRec = null;
+document.getElementById('vc-speak').addEventListener('click', () => {
+  if (!SpeechRec) { CS.toast('Voice recognition requires Chrome, Edge, or Safari', 'warn'); return; }
+  if (vcRec) { vcRec.stop(); vcRec = null; return; }
+  vcRec = new SpeechRec();
+  vcRec.lang = document.getElementById('vc-lang').value;
+  vcRec.onstart = () => { document.getElementById('vc-status').textContent = 'Listening...'; };
+  vcRec.onresult = (ev) => {
+    const transcript = ev.results[0][0].transcript;
+    const desc = document.getElementById('in-desc');
+    desc.value = desc.value ? desc.value + ' ' + transcript : transcript;
+  };
+  vcRec.onend = () => { document.getElementById('vc-status').textContent = 'Transcript captured'; vcRec = null; };
+  vcRec.onerror = () => { document.getElementById('vc-status').textContent = 'Mic error'; vcRec = null; };
+  vcRec.start();
+});
+
+// Asset QR lookup
+document.getElementById('btn-lookup-qr').addEventListener('click', async () => {
+  const code = document.getElementById('in-asset-qr').value.trim();
+  if (!code) return;
+  try {
+    const a = await CS.apiFetch(`/api/assets/qr/${encodeURIComponent(code)}`);
+    document.getElementById('asset-qr-result').textContent = `Linked: ${a.asset_name} (${a.asset_type}) · ${a.ward_name}`;
+    document.getElementById('asset-qr-result').dataset.assetId = a.asset_id;
+    if (a.latitude && a.longitude) setPickedCoords(Number(a.latitude), Number(a.longitude), a.asset_name);
+    if (a.ward_id) document.getElementById('in-ward-confirm').value = String(a.ward_id);
+  } catch (err) {
+    document.getElementById('asset-qr-result').textContent = err.message;
+    delete document.getElementById('asset-qr-result').dataset.assetId;
+  }
+});
+
+// Drafts
+async function loadDrafts() {
+  try {
+    const drafts = await CS.apiFetch('/api/drafts');
+    const sel = document.getElementById('drafts-select');
+    sel.innerHTML = '<option value="">Load draft...</option>' + drafts.map((d) => `<option value="${d.draft_id}">${CS.escapeHtml(d.title || 'Untitled draft')}</option>`).join('');
+    sel.onchange = () => {
+      const d = drafts.find((x) => String(x.draft_id) === sel.value);
+      if (!d) return;
+      document.getElementById('in-title').value = d.title || '';
+      document.getElementById('in-desc').value = d.description || '';
+      document.getElementById('in-loc').value = d.location_text || '';
+      if (d.category_id) { selectedCat = d.category_id; renderCats(); }
+      if (d.latitude && d.longitude) setPickedCoords(Number(d.latitude), Number(d.longitude), 'Draft location');
+    };
+  } catch (_) {}
+}
+document.getElementById('btn-save-draft').addEventListener('click', async () => {
+  try {
+    await CS.apiFetch('/api/drafts', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: document.getElementById('in-title').value,
+        description: document.getElementById('in-desc').value,
+        category_id: selectedCat,
+        severity: selectedSev,
+        latitude: pinPlaced ? pickedLat : null,
+        longitude: pinPlaced ? pickedLng : null,
+        location_text: document.getElementById('in-loc').value,
+        ward_id: document.getElementById('in-ward-confirm').value || null
+      })
+    });
+    CS.toast('Draft saved');
+    loadDrafts();
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+function buildFormData() {
+  const fd = new FormData();
+  fd.append('title', document.getElementById('in-title').value.trim());
+  fd.append('description', document.getElementById('in-desc').value.trim());
+  fd.append('category_id', selectedCat);
+  fd.append('severity', selectedSev);
+  fd.append('location_text', document.getElementById('in-loc').value.trim());
+  if (pinPlaced) { fd.append('latitude', pickedLat); fd.append('longitude', pickedLng); }
+  const wVal = document.getElementById('in-ward-confirm').value;
+  if (wVal) fd.append('ward_id', wVal);
+  const aid = document.getElementById('asset-qr-result').dataset.assetId;
+  if (aid) fd.append('asset_id', aid);
+  if (citizenOverride) fd.append('citizen_override', 'true');
+  const files = document.getElementById('in-photos').files || [];
+  for (let i = 0; i < Math.min(files.length, 5); i++) fd.append('photos', files[i]);
+  return fd;
+}
+
+document.getElementById('btn-preview-ai').addEventListener('click', async () => {
+  const box = document.getElementById('preview-box');
+  box.innerHTML = '<div class="skeleton"></div><div class="skeleton" style="margin-top:8px;width:70%;"></div>';
+  try {
+    const res = await CS.apiFetch('/api/issues/preview', { method: 'POST', body: buildFormData() });
+    const missingHtml = (res.missing_info || []).length
+      ? `<div style="margin-top:8px;font-size:12px;color:var(--warn-ink);"><strong>Missing info suggestions:</strong> ${res.missing_info.map(CS.escapeHtml).join(', ')}</div>`
+      : '';
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span class="pill ${res.ai_status === 'ok' ? 'pill-ontrack' : 'pill-duesoon'}">${CS.escapeHtml(res.model)}</span>
+        <span class="mono" style="font-size:11px;">Jurisdiction: ${CS.escapeHtml(res.jurisdiction.ward_name)}</span>
+      </div>
+      <div style="font-size:13px;"><strong>Recommended Category:</strong> ${CS.escapeHtml(res.recommended_category_label)}</div>
+      <div style="font-size:13px;"><strong>Severity:</strong> ${CS.escapeHtml(res.recommended_severity.toUpperCase())} · <strong>Dept:</strong> ${CS.escapeHtml(res.recommended_department)}</div>
+      <div style="font-size:12.5px;color:var(--ink-soft);margin-top:6px;">${CS.escapeHtml(res.summary)}</div>
+      ${missingHtml}
+      <div style="margin-top:10px;display:flex;gap:8px;">
+        <button type="button" class="btn btn-outline btn-sm" id="btn-apply-ai">Apply AI Suggestions</button>
+      </div>`;
+    document.getElementById('btn-apply-ai').addEventListener('click', () => {
+      selectedCat = res.recommended_category;
+      selectedSev = res.recommended_severity;
+      citizenOverride = false;
+      renderCats();
+      document.querySelectorAll('.sev-btn').forEach((x) => x.classList.toggle('selected', x.dataset.sev === selectedSev));
+      if (!document.getElementById('in-title').value.trim()) document.getElementById('in-title').value = res.suggested_title || '';
+      if (res.jurisdiction.ward_id) document.getElementById('in-ward-confirm').value = String(res.jurisdiction.ward_id);
+      CS.toast('Applied AI suggestions');
+    });
+
+    const dupPanel = document.getElementById('dup-panel');
+    const dupList = document.getElementById('dup-list');
+    const cands = res.duplicate_candidates || [];
+    if (cands.length) {
+      dupPanel.style.display = 'block';
+      dupList.innerHTML = cands.map((c) => `
+        <div class="panel panel-pad" style="margin-bottom:8px;padding:10px;">
+          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+            <strong style="font-size:12.5px;">${CS.escapeHtml(c.code)} · ${CS.escapeHtml(c.title)}</strong>
+            ${CS.statusPill(c.status)}
+          </div>
+          <div style="font-size:11.5px;color:var(--ink-muted);margin:4px 0;">${c.distance_m != null ? c.distance_m + 'm away · ' : ''}${c.corroboration_count} corroborations</div>
+          <button type="button" class="btn btn-outline btn-sm" data-confirm-dup="${c.issue_id}">Confirm This Issue Instead</button>
+        </div>`).join('');
+      dupList.querySelectorAll('[data-confirm-dup]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          await CS.apiFetch(`/api/issues/${b.dataset.confirmDup}/vote`, { method: 'POST', body: JSON.stringify({ vote_type: 'confirm_exists' }) });
+          CS.toast('Corroborated existing report instead of creating duplicate');
+          loadAllData();
+        });
+      });
+    } else {
+      dupPanel.style.display = 'none';
+    }
+  } catch (err) {
+    box.innerHTML = `<div style="color:var(--crit);font-size:13px;">${CS.escapeHtml(err.message)}</div>`;
+  }
+});
+
+document.getElementById('btn-submit-report').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-submit-report');
+  btn.disabled = true;
+  try {
+    const res = await CS.apiFetch('/api/issues', { method: 'POST', body: buildFormData() });
+    CS.toast(`Report ${res.issue_code} submitted (Work Order ${res.work_order_code})`);
+    const rec = document.getElementById('submitted-receipt');
+    rec.style.display = 'block';
+    rec.innerHTML = `
+      <div class="panel panel-pad" style="border-left:4px solid var(--ok);">
+        <div class="mono" style="font-size:12px;color:var(--ok-ink);font-weight:700;">SUBMITTED · ${CS.escapeHtml(res.issue_code)} / ${CS.escapeHtml(res.work_order_code)}</div>
+        <div style="font-size:13px;margin-top:6px;"><strong>Ward Jurisdiction:</strong> ${CS.escapeHtml(res.jurisdiction.ward_name)} (${CS.escapeHtml(res.jurisdiction.source)})</div>
+        <div style="font-size:13px;"><strong>Routed Department:</strong> ${CS.escapeHtml(res.ai.department)}</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">SLA Target: ${res.sla_target_hours}h · AI status: ${CS.escapeHtml(res.ai.status)} (${CS.escapeHtml(res.ai.model)})</div>
+      </div>`;
+    document.getElementById('in-title').value = '';
+    document.getElementById('in-desc').value = '';
+    document.getElementById('in-photos').value = '';
+    document.getElementById('photo-thumbs').innerHTML = '';
+    loadAllData();
+  } catch (err) {
+    CS.toast(err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function renderCats() {
+  document.getElementById('cat-grid').innerHTML = categories.map((c) => `
+    <button type="button" class="cat-tile ${c.category_id === selectedCat ? 'selected' : ''}" data-cid="${CS.escapeHtml(c.category_id)}">
+      ${CS.escapeHtml(c.category_name)}
+    </button>`).join('');
+  document.querySelectorAll('#cat-grid .cat-tile').forEach((b) => {
+    b.addEventListener('click', () => { selectedCat = b.dataset.cid; citizenOverride = true; renderCats(); });
+  });
+}
+
+function renderMyReports() {
+  const active = myIssues.filter((i) => !['Verified', 'Duplicate', 'Rejected'].includes(i.status));
+  const awaiting = myIssues.filter((i) => i.status === 'Resolved');
+  const verified = myIssues.filter((i) => i.status === 'Verified');
+  document.getElementById('my-kpis').innerHTML = `
+    <div class="panel panel-pad"><div class="mono" style="font-size:22px;font-weight:700;">${myIssues.length}</div><div style="font-size:12px;color:var(--ink-muted);">Total Submitted</div></div>
+    <div class="panel panel-pad"><div class="mono" style="font-size:22px;font-weight:700;">${active.length}</div><div style="font-size:12px;color:var(--ink-muted);">Active</div></div>
+    <div class="panel panel-pad"><div class="mono" style="font-size:22px;font-weight:700;color:var(--warn);">${awaiting.length}</div><div style="font-size:12px;color:var(--ink-muted);">Awaiting Verification</div></div>
+    <div class="panel panel-pad"><div class="mono" style="font-size:22px;font-weight:700;color:var(--ok);">${verified.length}</div><div style="font-size:12px;color:var(--ink-muted);">Verified Closed</div></div>`;
+
+  let list = myIssues;
+  if (myFilter === 'active') list = active;
+  else if (myFilter === 'verify') list = awaiting;
+  else if (myFilter === 'verified') list = verified;
+  else if (myFilter === 'reopened') list = myIssues.filter((i) => i.status === 'Reopened' || i.reopened_count > 0);
+
+  document.getElementById('my-reports-list').innerHTML = list.map((i) => {
+    const ev = i.evidence || [];
+    const beforeImg = ev.find((e) => e.evidence_stage === 'intake')?.media_url || i.photo_url;
+    const afterImg = ev.find((e) => e.evidence_stage === 'repair_after')?.media_url;
+    const baHtml = (beforeImg || afterImg) ? `
+      <div class="ba-compare" style="margin-top:10px;">
+        <div class="ba-pane"><div class="ba-label">Before (Intake Evidence)</div>${beforeImg ? `<img src="${CS.escapeHtml(beforeImg)}" alt="Before repair">` : '<div style="padding:20px;color:var(--ink-muted);font-size:12px;">No intake photo</div>'}</div>
+        <div class="ba-pane"><div class="ba-label">After (Repair Evidence)</div>${afterImg ? `<img src="${CS.escapeHtml(afterImg)}" alt="After repair">` : '<div style="padding:20px;color:var(--ink-muted);font-size:12px;">Pending repair photo</div>'}</div>
+      </div>` : '';
+
+    const verifyBox = i.status === 'Resolved' ? `
+      <div class="panel panel-pad" style="margin-top:12px;background:var(--bg-subtle);">
+        <div style="font-weight:600;font-size:13px;margin-bottom:8px;">Municipal crew marked this Resolved. Please compare evidence and confirm or reopen:</div>
+        ${i.completion_notes ? `<div style="font-size:12.5px;margin-bottom:8px;"><strong>Completion notes:</strong> ${CS.escapeHtml(i.completion_notes)}</div>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select class="select" id="rate-${i.id}" style="width:auto;">
+            <option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Acceptable</option><option value="2">2 - Poor</option><option value="1">1 - Unresolved</option>
+          </select>
+          <input class="input" id="fb-${i.id}" style="flex:1;min-width:180px;" placeholder="Optional verification feedback or reopen reason...">
+          <button type="button" class="btn btn-primary btn-sm" data-verify-id="${i.id}">Confirm Resolution</button>
+          <button type="button" class="btn btn-danger btn-sm" data-reopen-id="${i.id}">Reopen Complaint</button>
+        </div>
+      </div>` : '';
+
+    return `
+      <article class="panel panel-pad" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div class="mono" style="font-size:11.5px;color:var(--ink-muted);">${CS.escapeHtml(i.issue_code)} · ${CS.escapeHtml(i.work_order_code || '')} · ${CS.escapeHtml(i.ward || '')} · ${CS.escapeHtml(i.officer_dept || 'Pending Dept')}</div>
+            <h3 style="font-size:15.5px;margin-top:2px;">${CS.escapeHtml(i.title)}</h3>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${CS.statusPill(i.sev)}
+            ${CS.statusPill(i.work_order_status || i.status)}
+          </div>
+        </div>
+        <p style="font-size:13px;color:var(--ink-soft);margin:8px 0 0;">${CS.escapeHtml(i.desc_text)}</p>
+        ${i.sla_due_at ? `<div class="mono" style="font-size:11.5px;color:var(--accent-ink);margin-top:6px;">SLA Window Due: ${CS.escapeHtml(new Date(i.sla_due_at).toLocaleString())}</div>` : ''}
+        ${baHtml}
+        ${verifyBox}
+      </article>`;
+  }).join('') || '<div class="panel panel-pad" style="text-align:center;color:var(--ink-muted);">No reports match this filter.</div>';
+
+  document.querySelectorAll('[data-verify-id]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.verifyId;
+    try {
+      await CS.apiFetch(`/api/issues/${id}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ rating: Number(document.getElementById(`rate-${id}`).value), feedback: document.getElementById(`fb-${id}`).value })
+      });
+      CS.toast('Resolution confirmed — thank you!');
+      loadAllData();
+    } catch (err) { CS.toast(err.message, 'err'); }
+  }));
+
+  document.querySelectorAll('[data-reopen-id]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.reopenId;
+    const reason = document.getElementById(`fb-${id}`).value.trim();
+    if (!reason) { CS.toast('Please explain why the repair is insufficient before reopening', 'warn'); return; }
+    try {
+      await CS.apiFetch(`/api/issues/${id}/reopen`, { method: 'POST', body: JSON.stringify({ reason }) });
+      CS.toast('Complaint reopened and escalated for review');
+      loadAllData();
+    } catch (err) { CS.toast(err.message, 'err'); }
+  }));
+}
+
+document.getElementById('my-filter-chips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-myf]');
+  if (!b) return;
+  myFilter = b.dataset.myf;
+  document.querySelectorAll('#my-filter-chips button').forEach((x) => x.className = `btn btn-sm ${x === b ? 'btn-primary' : 'btn-outline'}`);
+  renderMyReports();
+});
+
+function renderCommunity() {
+  document.getElementById('comm-cat-filters').innerHTML =
+    `<button type="button" class="btn btn-sm ${commCat === 'all' ? 'btn-primary' : 'btn-outline'}" data-cc="all">All</button>` +
+    categories.map((c) => `<button type="button" class="btn btn-sm ${commCat === c.category_id ? 'btn-primary' : 'btn-outline'}" data-cc="${CS.escapeHtml(c.category_id)}">${CS.escapeHtml(c.category_name)}</button>`).join('');
+  document.querySelectorAll('#comm-cat-filters button').forEach((b) => b.addEventListener('click', () => { commCat = b.dataset.cc; renderCommunity(); }));
+
+  const sort = document.getElementById('comm-sort').value;
+  let list = feedIssues.filter((i) => commCat === 'all' || i.cat === commCat);
+  if (sort === 'upvotes') list = [...list].sort((a, b) => (b.upvotes + b.confirmations) - (a.upvotes + a.confirmations));
+
+  document.getElementById('comm-list').innerHTML = list.map((i) => `
+    <article class="panel panel-pad" style="margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div>
+          <div class="mono" style="font-size:11px;color:var(--ink-muted);">${CS.escapeHtml(i.issue_code)} · ${CS.escapeHtml(i.ward || '')} · ${CS.escapeHtml(i.reporter_name)}</div>
+          <h3 style="font-size:15px;margin-top:2px;">${CS.escapeHtml(i.title)}</h3>
+        </div>
+        <div>${CS.statusPill(i.sev)} ${CS.statusPill(i.status)}</div>
+      </div>
+      <p style="font-size:13px;color:var(--ink-soft);margin:6px 0 10px;">${CS.escapeHtml(i.desc_text)}</p>
+      ${i.photo_url ? `<img src="${CS.escapeHtml(i.photo_url)}" alt="Issue photo" style="max-height:180px;border-radius:6px;margin-bottom:10px;display:block;">` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="btn btn-sm ${i.user_upvoted ? 'btn-primary' : 'btn-outline'}" data-vote="${i.id}:up">Upvote (${i.upvotes || 0})</button>
+        <button type="button" class="btn btn-sm ${i.user_confirmed ? 'btn-primary' : 'btn-outline'}" data-vote="${i.id}:confirm_exists">Confirm Still Exists (${i.confirmations || 0})</button>
+        <button type="button" class="btn btn-sm ${i.user_following ? 'btn-secondary' : 'btn-outline'}" data-follow="${i.id}">${i.user_following ? 'Following' : 'Follow Updates'}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-toggle-comments="${i.id}">Comments (${i.comment_count || 0})</button>
+      </div>
+      <div id="cm-box-${i.id}" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);"></div>
+    </article>`).join('');
+
+  document.querySelectorAll('[data-vote]').forEach((b) => b.addEventListener('click', async () => {
+    const [id, vote_type] = b.dataset.vote.split(':');
+    await CS.apiFetch(`/api/issues/${id}/vote`, { method: 'POST', body: JSON.stringify({ vote_type }) });
+    loadAllData();
+  }));
+  document.querySelectorAll('[data-follow]').forEach((b) => b.addEventListener('click', async () => {
+    const res = await CS.apiFetch(`/api/issues/${b.dataset.follow}/follow`, { method: 'POST' });
+    CS.toast(res.following ? 'Following issue updates' : 'Unfollowed issue');
+    loadAllData();
+  }));
+  document.querySelectorAll('[data-toggle-comments]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.toggleComments;
+    const box = document.getElementById(`cm-box-${id}`);
+    if (box.style.display === 'block') { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    const cms = await CS.apiFetch(`/api/issues/${id}/comments`);
+    box.innerHTML = (cms.map((c) => `<div style="font-size:12.5px;margin-bottom:6px;"><strong>${CS.escapeHtml(c.author_label)}:</strong> ${CS.escapeHtml(c.body)}</div>`).join('') || '<div style="font-size:12px;color:var(--ink-muted);">No comments yet.</div>') +
+      `<div style="display:flex;gap:8px;margin-top:8px;"><input class="input" id="cm-in-${id}" placeholder="Add context or verification note..."><button type="button" class="btn btn-primary btn-sm" data-post-cm="${id}">Post</button></div>`;
+    box.querySelector('[data-post-cm]').addEventListener('click', async () => {
+      const txt = document.getElementById(`cm-in-${id}`).value.trim();
+      if (!txt) return;
+      await CS.apiFetch(`/api/issues/${id}/comments`, { method: 'POST', body: JSON.stringify({ body: txt }) });
+      b.click(); b.click();
+    });
+  }));
+}
+document.getElementById('comm-sort').addEventListener('change', renderCommunity);
+
+function initCommunityMap() {
+  if (typeof L === 'undefined') return;
+  if (!communityMap) {
+    communityMap = L.map('community-map').setView([28.55, 77.41], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(communityMap);
+    communityLayer = L.layerGroup().addTo(communityMap);
+  }
+  communityMap.invalidateSize();
+  communityLayer.clearLayers();
+  feedIssues.forEach((i) => {
+    if (i.lat == null || i.lng == null) return;
+    const col = i.status === 'Verified' || i.status === 'Resolved' ? '#16A34A' : (i.sev === 'high' ? '#DC2626' : '#D97706');
+    L.circleMarker([Number(i.lat), Number(i.lng)], { radius: 6, color: '#fff', weight: 1.5, fillColor: col, fillOpacity: 0.9 })
+      .addTo(communityLayer).bindPopup(`<strong>${CS.escapeHtml(i.issue_code)}</strong><br>${CS.escapeHtml(i.title)}<br>${CS.escapeHtml(i.status)}`);
+  });
+}
+
+async function loadNotifications() {
+  try {
+    const rows = await CS.apiFetch('/api/notifications');
+    document.getElementById('notif-list').innerHTML = rows.map((n) => `
+      <div style="padding:10px 0;border-bottom:1px solid var(--border);${n.is_read ? '' : 'border-left:3px solid var(--accent);padding-left:10px;'}">
+        <div style="font-weight:600;font-size:13px;">${CS.escapeHtml(n.title)}</div>
+        <div style="font-size:12.5px;color:var(--ink-soft);">${CS.escapeHtml(n.body)}</div>
+      </div>`).join('') || '<div style="color:var(--ink-muted);">No notifications yet.</div>';
+  } catch (_) {}
+}
+document.getElementById('btn-read-all').addEventListener('click', async () => {
+  await CS.apiFetch('/api/notifications/read-all', { method: 'POST' });
+  loadNotifications();
+});
+
+document.getElementById('btn-save-profile').addEventListener('click', async () => {
+  try {
+    await CS.apiFetch('/api/citizen/me', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        display_name: document.getElementById('prof-name').value.trim(),
+        home_ward_id: document.getElementById('prof-ward').value || null,
+        notification_prefs: {
+          notify_status_changes: document.getElementById('pref-status').checked,
+          notify_officer_replies: document.getElementById('pref-replies').checked,
+          notify_nearby_incidents: document.getElementById('pref-nearby').checked,
+          notify_ward_announcements: document.getElementById('pref-ward').checked,
+        }
+      })
+    });
+    CS.toast('Profile and notification preferences saved');
+  } catch (err) { CS.toast(err.message, 'err'); }
+});
+
+document.getElementById('btn-logout').addEventListener('click', async () => {
+  await CS.apiFetch('/api/citizen/logout', { method: 'POST' }).catch(() => {});
+  location.href = '/citizen/login';
+});
+
+async function loadAllData() {
+  try {
+    const [me, cats, wrds, mine, feed] = await Promise.all([
+      CS.apiFetch('/api/citizen/me'),
+      CS.apiFetch('/api/categories'),
+      CS.apiFetch('/api/wards'),
+      CS.apiFetch('/api/issues'),
+      CS.apiFetch('/api/issues/feed'),
+    ]);
+    document.getElementById('cit-user-badge').textContent = `${me.display_name} · ${me.points || 0} pts`;
+    document.getElementById('prof-name').value = me.display_name || '';
+    document.getElementById('prof-points').textContent = me.points || 0;
+    if (me.notification_prefs) {
+      document.getElementById('pref-status').checked = !!me.notification_prefs.notify_status_changes;
+      document.getElementById('pref-replies').checked = !!me.notification_prefs.notify_officer_replies;
+      document.getElementById('pref-nearby').checked = !!me.notification_prefs.notify_nearby_incidents;
+      document.getElementById('pref-ward').checked = !!me.notification_prefs.notify_ward_announcements;
+    }
+
+    categories = cats;
+    wards = wrds;
+    myIssues = mine;
+    feedIssues = feed;
+
+    const wardOpts = wrds.map((w) => `<option value="${w.ward_id}">${CS.escapeHtml(w.ward_name)}</option>`).join('');
+    document.getElementById('in-ward-confirm').innerHTML = '<option value="">Auto-detect ward from issue coordinates</option>' + wardOpts;
+    document.getElementById('prof-ward').innerHTML = '<option value="">None</option>' + wardOpts;
+    if (me.home_ward_id) document.getElementById('prof-ward').value = String(me.home_ward_id);
+
+    renderCats();
+    renderMyReports();
+    renderCommunity();
+    loadDrafts();
+    initPickerMap();
+  } catch (err) {
+    if (err.status === 401) location.href = '/citizen/login';
+    else CS.toast(err.message, 'err');
+  }
+}
+
+loadAllData();
+</script>
+</body>
+</html>
