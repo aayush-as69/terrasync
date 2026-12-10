@@ -41,6 +41,7 @@ services:
       - "${WEB_BIND:-0.0.0.0}:8000:8000"
     volumes:
       - uploads:/app/public/uploads
+      - evidence:/app/instance/evidence
 
   caddy:
     image: caddy:2
@@ -60,4 +61,5 @@ services:
 volumes:
   dbdata:
   uploads:
+  evidence:
   caddydata:

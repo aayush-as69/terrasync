@@ -5,7 +5,7 @@ This package is arranged with `app.py` and `requirements.txt` at the repository 
 ## 1. Create and configure the database
 
 1. Provision a hosted MySQL 8 database that accepts connections from your Vercel deployment.
-2. Run `schema.sql` against it. If upgrading an existing database, apply any missing migrations in `migrations/` in numeric order through `004`.
+2. Run `schema.sql` against it. If upgrading an existing database, apply any missing migrations in `migrations/` in numeric order through `005`.
 3. Optionally run `python seed_data.py` locally if you want demo data. Do not use seeded demo credentials for real users.
 4. Copy the database host, port, database name, username and password into Vercel Environment Variables. Enable TLS/SSL in your database provider where supported and configure its network access rules.
 
@@ -43,7 +43,6 @@ Vercel's function filesystem is read-only apart from temporary storage, so local
 | `S3_BUCKET` | Bucket name |
 | `S3_ACCESS_KEY_ID` | Restricted object-storage access key |
 | `S3_SECRET_ACCESS_KEY` | Matching secret key |
-| `S3_PUBLIC_BASE_URL` | Public base URL that serves uploaded objects, without a trailing slash |
 | `S3_REGION` | Provider region; use `auto` for Cloudflare R2 |
 | `S3_ENDPOINT_URL` | Optional S3-compatible endpoint; for R2, use the endpoint URL from the R2 dashboard |
 
@@ -68,3 +67,5 @@ After deployment, check:
 - Keep Vercel and MySQL in nearby regions to reduce latency.
 - Vercel may require a current CLI for local parity. For local testing, install dependencies and use `vercel dev`.
 - Do not treat a successful build or `/healthz` response as proof that the full application works end-to-end.
+
+New uploads must use a private object-storage bucket. The Flask evidence route streams authorized downloads. See [Civic operations](docs/CIVIC_OPERATIONS.md) for legacy photo migration and demo isolation.

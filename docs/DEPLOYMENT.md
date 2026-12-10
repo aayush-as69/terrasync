@@ -10,7 +10,7 @@ The repository includes Docker/Gunicorn configuration and an optional Caddy reve
 docker compose up -d --build
 ~~~
 
-Use a production .env and a scoped database user.
+Use a production .env and a scoped database user. On existing volumes, apply the missing migrations before rebuilding the web service. Compose does not re-run database initialization on an existing volume. See [Civic operations](CIVIC_OPERATIONS.md) for backups, restore, evidence migration, and demo setup.
 
 ## Reverse proxy
 
@@ -25,12 +25,12 @@ Set FLASK_ENV=production, a strong SECRET_KEY, COOKIE_SECURE=true, production da
 Before a public deployment:
 
 - Add login/OTP rate limiting
-- Use object storage for issue photos
+- Set `S3_BUCKET` to a private bucket for durable remote evidence storage, or use a private durable evidence volume
 - Configure database backups
 - Monitor AI failure/review rates
 - Rotate secrets
 - Verify SMS delivery and India sender/template requirements
 - Test restore procedures
-- Run the application behind HTTPS
+- Run the application behind HTTPS and probe `/healthz` for liveness and `/readyz` for MySQL readiness
 
 The deployment files do not by themselves prove that TerraSync has been deployed to or validated on a cloud provider.

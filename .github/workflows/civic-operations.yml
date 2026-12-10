@@ -1,0 +1,56 @@
+name: Civic operations
+
+on: [push, pull_request]
+
+jobs:
+  mysql-and-browser:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-ci
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pdisposable-ci --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_USER: root
+      DB_PASSWORD: disposable-ci
+      FLASK_ENV: development
+      SMS_PROVIDER: console
+      GEMINI_ENABLED: "false"
+      COOKIE_SECURE: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt playwright
+      - run: python -m compileall -q app.py evidence.py locations.py seed_data.py
+      - name: Fresh schema and MySQL integration
+        run: |
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci < schema.sql
+          TERRASYNC_TEST_MYSQL=1 python -m unittest discover -s tests -v
+      - name: Upgrade schema and MySQL integration
+        run: |
+          docker exec ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci -e 'DROP DATABASE terrasync'
+          git show 0bd1a39735c02ed7f931286accb8ddc7531c7453:schema.sql > /tmp/terrasync-legacy.sql
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci < /tmp/terrasync-legacy.sql
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci terrasync < migrations/005_civic_operations.sql
+          TERRASYNC_TEST_MYSQL=1 python -m unittest discover -s tests -v
+      - name: Demo browser
+        run: |
+          python -m playwright install --with-deps chromium --only-shell
+          docker exec ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci -e 'CREATE DATABASE terrasync_demo'
+          sed '1,2d' schema.sql | docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci terrasync_demo
+          export DB_NAME=terrasync_demo TERRASYNC_DEMO=true
+          python -m flask --app app seed-demo
+          PYTHONPATH=. python scripts/demo_smoke.py

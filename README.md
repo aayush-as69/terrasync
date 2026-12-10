@@ -6,6 +6,14 @@ TerraSync lets a citizen submit a civic complaint with text or voice, a photo an
 
 Built by **BitBenders** for HackBase HackDays (Edition 2).
 
+## Civic operations release
+
+Report an incident outside your home ward, track case history, and verify the repair from private photo evidence. Supervisors dispatch reports through a scoped map and queue, and field staff acknowledge, repair, and document the work. The isolated demo supports both a simulated Gemini recommendation and a provider outage.
+
+![City operations workspace with demo records](public/product/operations-preview.png)
+
+See [Civic operations](docs/CIVIC_OPERATIONS.md) for the role matrix, migration, demo walkthrough, and verification commands.
+
 ## Why TerraSync?
 
 Civic complaints are difficult to route consistently: descriptions are incomplete, photos add context, the responsible department varies by issue, and automated classification can be wrong.
@@ -130,6 +138,7 @@ Existing databases should apply the numbered migrations in order:
 - `002_verified_status.sql`
 - `003_sms_log.sql`
 - `004_ai_review_guard.sql`
+- `005_civic_operations.sql`
 
 The seed script creates demo citizens, staff, departments, wards, categories and issues. Demo credentials are for local demonstration only and must not be reused for production.
 
@@ -144,7 +153,7 @@ Important security boundaries:
 - Low-confidence AI does not silently override citizen input.
 - Staff routes are permission checked.
 - Demo/dev shortcuts must not be treated as production authentication.
-- Uploaded photos should move to controlled object storage before a public deployment.
+- Evidence downloads require report ownership or scoped staff access. Hosted deployments can use private object storage.
 - Production deployments should use HTTPS, rate limiting and a scoped database account.
 
 See [Security](docs/SECURITY.md).
@@ -190,9 +199,9 @@ TerraSync is a **working prototype**, not a production municipal platform.
 - Cloud deployment is not implied by the included Docker/Caddy configuration.
 - Live Twilio delivery requires a configured and verified account.
 - Browser speech recognition depends on browser support and HTTPS/localhost.
-- Issue photos are currently local-file oriented and should use object storage for production.
+- Live S3-compatible storage and migration of historical public objects require environment-specific verification.
 - The current Flask application is monolithic and can be split into Blueprints as a future refactor.
-- Endpoint coverage against a real test database should be expanded beyond the existing trust-layer tests.
+- The MySQL suite covers the flagship workflow. Authentication edge cases and live integrations still require deployment verification.
 - Production deployments need stronger rate limiting, monitoring, backups and operational controls.
 
 ## Documentation
