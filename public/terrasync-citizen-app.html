@@ -6,7 +6,7 @@
 <title>TerraSync — Report &amp; Track Issues</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css"/>
 <style>
   :root{
     --bg:#F2F0E4;
@@ -597,6 +597,25 @@
   .switch input:checked+.slider:before{transform:translateX(16px);}
 
 </style>
+<style>
+    body[data-workspace-tab]:not([data-workspace-tab="home"]) .hero{display:none}
+    .app-message{margin:0 0 12px;color:#175747;font-weight:600}
+    .case-details{background:#eef5f1;padding:14px;margin:12px 0;border-radius:10px}
+    .case-details h4{margin:0 0 8px}.case-details p{margin:4px 0}
+    .case-evidence{display:flex;gap:12px;flex-wrap:wrap}
+    .case-evidence img{width:min(170px,100%);height:110px;object-fit:cover;border-radius:6px}
+    #report-ward{width:100%;padding:10px;border:1px solid #a1b6ab;border-radius:6px;font:inherit;background:white}
+    #reopen-reason{width:100%;margin:8px 0;color:#173730}
+    .timeline{display:grid;overflow:visible;gap:0}
+    .timeline .tl-step{display:grid;grid-template-columns:24px 1fr;column-gap:10px;align-items:start;min-width:0;padding:5px 0 10px;border-bottom:1px solid #e0e8e0}
+    .timeline .tl-step small{grid-column:2;overflow-wrap:anywhere;color:#47635a}
+    .timeline .tl-lbl{text-align:left;font-size:14px}
+    .timeline .tl-line{display:none}
+    .case-evidence a{max-width:100%}
+    @media(max-width:650px){.tabs{position:static!important;margin-top:8px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;overflow:visible}.tabs .tab-btn{padding:9px 2px;text-align:center;font-size:12px}.tab-panel{padding-top:18px}.hero-visual{display:none}.hero{padding:26px 0 24px}.case-evidence{gap:8px}.case-evidence img{width:132px}}
+    :focus-visible{outline:3px solid #047e71;outline-offset:3px}
+  </style>
+  <script defer src="/demo-banner.js"></script>
 </head>
 <body>
 
@@ -611,7 +630,6 @@
     </div>
   </div>
   <div style="display:flex;align-items:center;gap:14px;">
-    <div class="team-badge"><span class="dot" style="width:6px;height:6px;border-radius:50%;background:#84CC16;"></span> &nbsp;<b>Live</b> &nbsp;·&nbsp; Clean &amp; Green Cities</div>
     <a href="terrasync-citizen-login.html" id="sign-out-link" style="font-size:12.5px;font-weight:600;color:var(--ink-soft);text-decoration:none;font-family:'IBM Plex Mono',monospace;">Sign out</a>
   </div>
 </div>
@@ -621,8 +639,8 @@
     <div class="hero-top">
       <div class="hero-content">
         <div class="eyebrow"><span class="dot"></span> NOIDA &amp; GREATER NOIDA — CITIZEN GRIEVANCE PORTAL</div>
-        <h1>Report a civic issue in your ward.</h1>
-        <p class="lede">Use this portal to register complaints regarding roads, sanitation, water supply, electrical faults, and public spaces. Each complaint is assigned a tracking ID, routed to the concerned department, and monitored against the applicable service-level timeline until it is marked resolved.</p>
+        <h1>Report a civic issue and track the repair.</h1>
+        <p class="lede">Describe the issue, confirm where it happened, and keep your tracking code. You can review the repair photo when the crew finishes.</p>
       </div>
       <div class="hero-visual">
         <svg viewBox="0 0 320 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Illustration of submitting a report and tracking it through to resolution">
@@ -652,20 +670,18 @@
     <div class="hero-stats">
       <div class="hstat"><div class="num" id="stat-total">—</div><div class="lbl">Complaints registered</div></div>
       <div class="hstat"><div class="num" id="stat-resolved">—</div><div class="lbl">Resolved</div></div>
-      <div class="hstat"><div class="num" id="stat-time">4.6 days</div><div class="lbl">Avg. redressal time</div></div>
-      <div class="hstat"><div class="num" id="stat-citizens">1,204</div><div class="lbl">Registered citizens</div></div>
     </div>
   </div>
 
     <div class="tabs">
-    <button class="tab-btn active" data-tab="home">🏠 Home</button>
-    <button class="tab-btn" data-tab="report">📍 Report</button>
-    <button class="tab-btn" data-tab="myreports">📋 My Reports</button>
-    <button class="tab-btn" data-tab="map">🗺️ Map</button>
-    <button class="tab-btn" data-tab="community">👍 Community</button>
-    <button class="tab-btn" data-tab="alerts">🔔 Alerts</button>
-    <button class="tab-btn" data-tab="impact">🏆 Impact</button>
-    <button class="tab-btn" data-tab="profile">👤 Profile</button>
+    <button class="tab-btn active" data-tab="home">Home</button>
+    <button class="tab-btn" data-tab="report">Report</button>
+    <button class="tab-btn" data-tab="myreports">My reports</button>
+    <button class="tab-btn" data-tab="map">Map</button>
+    <button class="tab-btn" data-tab="community">Community</button>
+    <button class="tab-btn" data-tab="alerts">Updates</button>
+    <button class="tab-btn" data-tab="impact">Impact</button>
+    <button class="tab-btn" data-tab="profile">Profile</button>
   </div>
 
 <!-- ===================== HOME TAB ===================== -->
@@ -772,25 +788,33 @@
         </div>
 
         <div class="field">
-          <label>Photo evidence</label>
+          <label for="report-ward">Confirm incident ward</label>
+          <select id="report-ward"><option value="">I’m not sure — send for review</option></select>
+        </div>
+        <div class="field">
+          <label for="upload-input">Photo evidence</label>
           <input type="file" id="upload-input" accept="image/jpeg,image/png,image/webp" style="display:none;">
-          <div class="upload" id="upload-box">📷 Tap to attach a photo — geo &amp; time stamped automatically</div>
+          <button type="button" class="upload" id="upload-box">Attach a photo (up to 4 MB)</button>
         </div>
 
+        <label><input type="checkbox" id="save-draft"> Save text draft on this device</label>
+        <button type="button" id="clear-draft" class="voice-btn">Clear saved draft</button>
+        <p id="report-message" class="app-message" role="status"></p>
+        <section id="report-review" class="case-details" hidden></section>
         <button class="submit-btn" id="submit-btn">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 19V5M5 12l7-7 7 7" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Submit report
+          Review report
         </button>
         <div id="ticket-out"></div>
-        <div class="toast" id="toast">✓ Report received — Issue ID <span id="toast-id" class="mono"></span> routed to Sector 62, Noida Sanitation Desk.</div>
+        <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
   </div>
 
 <!-- ===================== MY REPORTS TAB ===================== -->
   <div class="tab-panel" id="panel-myreports">
-    <div class="section-title"><h3>📋 My reports</h3><span class="subtle" id="myreports-count"></span></div>
-    <div id="myreports-list"></div>
+    <div class="section-title"><h3>My reports</h3><span class="subtle" id="myreports-count"></span><button id="refresh-reports" type="button" class="voice-btn">Refresh</button></div>
+    <div id="following-list"></div><div id="myreports-list"></div>
   </div>
 
 <!-- ===================== MAP TAB ===================== -->
@@ -877,7 +901,7 @@
     <div class="f">CROWDSOURCED CIVIC ISSUE REPORTING &amp; RESOLUTION SYSTEM</div>
   </footer>
 </div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://vendor/leaflet/leaflet.js"></script>
 <script>
 /* ---------------- Category icon defs ---------------- */
 const CATS = [
@@ -902,14 +926,12 @@ function catFor(i){ return catMap[i.cat] || catMap.road; }
 // (Reported/Verified/Assigned/Work Started/Resolved/Confirmed), which had
 // no backing columns in the database. 'Verified' is now a real final stage:
 // the reporter (or staff) confirmed the fix after it was Resolved.
-const REAL_STAGES = ['Reported','Acknowledged','InProgress','Resolved','Verified'];
+const REAL_STAGES = ['Reported','Acknowledged','InProgress','Blocked','Reopened','Resolved','Verified'];
 const REAL_STAGE_LABELS = {Reported:'Reported', Acknowledged:'Acknowledged', InProgress:'In Progress', Resolved:'Resolved', Verified:'Verified'};
 
 // Client-only, non-persisted: "was this actually fixed?" responses. There's
 // no confirmations/reopen table in the schema yet, so these reset on
 // reload rather than silently pretending to be saved server-side.
-let confirmedIds = new Set();
-let flaggedIds = new Set();
 
 let issues = [];
 
@@ -928,7 +950,6 @@ const MAP_CENTER = [28.6229, 77.3640]; // Sector 62, Noida — fallback used onl
 /* ---------------- GPS location capture (report form) ---------------- */
 let reportLat = null;
 let reportLng = null;
-let gpsRequestedOnce = false;
 
 function setLocStatus(text, mode){ // mode: '', 'ok', 'err'
   const el = document.getElementById('loc-status');
@@ -1113,32 +1134,6 @@ const TICKET_PRI = {high:'HIGH', med:'MEDIUM', low:'LOW'};
 const TICKET_LEAF = "M19.5 4.5C10 4.5 4.5 9.5 4.5 15.5c0 2 .7 3.5 1.8 4.5C12.5 21.5 20 17 19.5 4.5ZM4 21c2.5-5 6-8.5 11-11";
 const ticketStore = {};   // code -> ticket data, used by the Share button
 // t: {code, category, sev, dept, location, status, summary, photo}
-function ticketHtml(t){
-  const sev = TICKET_PRI[t.sev] ? t.sev : 'med';
-  if(t.code) ticketStore[t.code] = t;
-  const rows = [
-    ['Category', escapeHtml(t.category || '—')],
-    ['Priority', `<span class="ticket-pri ${sev}">${TICKET_PRI[sev]}</span>`],
-    ['Department', escapeHtml(t.dept || 'Awaiting routing')],
-    ['Location', escapeHtml(t.location || '—')],
-    ['Status', escapeHtml(t.status || 'Reported')]
-  ];
-  return `<div class="ticket">
-    <div class="ticket-head">
-      <div class="ticket-step" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="${TICKET_LEAF}" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-      <div><div class="ticket-title">TerraSync</div><div class="ticket-sub">Smart Civic Ticket</div></div>
-      ${t.code ? `<div class="ticket-id">${escapeHtml(t.code)}</div>` : ''}
-    </div>
-    ${t.photo ? `<img class="ticket-photo" src="${escapeHtml(t.photo)}" alt="Photo evidence for this ticket">` : ''}
-    <table class="ticket-table">
-      <thead><tr><th>Field</th><th>AI Output</th></tr></thead>
-      <tbody>${rows.map(r=>`<tr><th scope="row">${r[0]}</th><td>${r[1]}</td></tr>`).join('')}</tbody>
-    </table>
-    ${t.summary ? `<div class="ticket-note"><strong>AI summary:</strong> ${escapeHtml(t.summary)}</div>` : ''}
-    ${t.code ? `<div class="ticket-actions"><button type="button" class="ticket-share" data-ticket-share="${escapeHtml(t.code)}">Share ticket image</button></div>` : ''}
-  </div>`;
-}
-
 /* Draw the ticket (with its photo) onto a canvas and share/download it as a PNG. */
 function loadTicketImage(src){
   return new Promise(resolve=>{
@@ -1259,21 +1254,26 @@ function meLocation(){
 }
 
 /* ---------------- Load real issues from the database ---------------- */
-function transformIssue(i){
+function safeText(value){
+  return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+}
+function transformIssue(i, mine = false){
   const [meLat, meLng] = meLocation();
-  const mine = currentCitizen && i.citizen_id === currentCitizen.citizen_id;
+
   return {
     id: i.issue_code || `TS-${i.id}`,
     dbId: i.id,
-    title: i.title,
+    title: safeText(i.title),
+    revision: i.revision,
+    triage: i.triage,
     cat: (i.cat || 'road').toLowerCase(),
-    ward: i.ward || 'Unknown ward',
+    ward: safeText(i.ward || 'Ward needs review'),
     sev: (i.sev || 'med').toLowerCase(),
     status: i.status || 'Reported',
     votes: 0, downvotes: 0, comments: [], // no votes/comments tables yet — see README
-    desc: i.desc_text || '',
+    desc: safeText(i.desc_text),
     photo: i.photo_url || null,
-    loc: i.location_text || '',
+    loc: safeText(i.location_text),
     aiSummary: i.ai_summary || '',
     aiDept: i.ai_department || i.officer_dept || '',
     aiRisk: i.ai_risk || 'none',
@@ -1282,21 +1282,27 @@ function transformIssue(i){
     aiSimilar: i.ai_similar_issue_code || '',
     aiConfidence: i.ai_confidence != null ? Number(i.ai_confidence) : 0,
     aiModel: i.ai_model || '',
-    by: mine ? 'You' : (i.reporter_name || 'Citizen'),
+    by: mine ? 'You' : 'Citizen',
     hrs: hoursSince(i.created_at),
-    lat: i.lat!=null ? Number(i.lat) : MAP_CENTER[0],
-    lng: i.lng!=null ? Number(i.lng) : MAP_CENTER[1],
+    lat: i.lat!=null ? Number(i.lat) : null,
+    lng: i.lng!=null ? Number(i.lng) : null,
     distance: distanceMetres(meLat, meLng, i.lat!=null?Number(i.lat):null, i.lng!=null?Number(i.lng):null)
   };
 }
 
 async function loadIssues(){
   try{
-    const res = await fetch('/api/issues/feed');
-    if(!res.ok){ console.error('Failed to load issue feed:', res.status); return; }
-    const data = await res.json();
-    issues = data.map(transformIssue);
-    historyCache = {}; // issue set changed — old cached timelines may be stale
+    const [feed, mine, following] = await Promise.all(['/api/issues/feed','/api/issues','/api/issues/following'].map(url => fetch(url)));
+    if(mine.status === 401){ location.href = '/terrasync-citizen-login.html'; return; }
+    if(!feed.ok || !mine.ok || !following.ok) throw new Error('Could not load reports');
+    const [publicRows, ownRows, followed] = await Promise.all([feed.json(), mine.json(), following.json()]);
+    const own = new Set(ownRows.map(row => row.id));
+    issues = [...ownRows.map(row => transformIssue(row, true)), ...publicRows.filter(row=>!own.has(row.id)).map(row=>transformIssue(row))];
+    document.getElementById('following-list').innerHTML = followed.length
+      ? '<h3>Following</h3><ul>' + followed.map(row=>'<li>' + safeText(row.issue_code) + ' · ' + safeText(row.category) + ' · ' + safeText(row.status) + '</li>').join('') + '</ul>'
+      : '';
+    historyCache = {};
+    evidenceCache = {}; // issue set changed — old cached timelines may be stale
     renderAll();
   }catch(err){
     console.error('Could not load issues:', err);
@@ -1322,7 +1328,7 @@ document.getElementById('sev-row').addEventListener('click', e=>{
   opt.classList.add('selected');
 });
 let selectedPhotoFile = null;
-const UPLOAD_BOX_DEFAULT_TEXT = '📷 Tap to attach a photo — geo & time stamped automatically';
+const UPLOAD_BOX_DEFAULT_TEXT = 'Attach a photo (up to 4 MB)';
 document.getElementById('upload-box').addEventListener('click', function(){
   document.getElementById('upload-input').click();
 });
@@ -1470,130 +1476,143 @@ function vcPendingTranscript(){ return vc('vc-card').classList.contains('show');
 function vcReset(){ vcStop(); vc('vc-text').value=''; vc('vc-card').classList.remove('show'); vcSetMode('type'); vcMsg(''); }
 
 /* ---------------- Submit report ---------------- */
-document.getElementById('submit-btn').addEventListener('click', async () => {
+const draftKey = 'terrasync-report-draft';
+const draftFields = ['in-title','in-desc','in-loc','report-ward'];
+const draftOpt = document.getElementById('save-draft');
+const reviewBox = document.getElementById('report-review');
+const reportMessage = document.getElementById('report-message');
+let reportKey = crypto.randomUUID();
+let reviewedReport = null;
+
+function saveDraft(){
+  try{
+    if(draftOpt.checked){
+      localStorage.setItem(draftKey, JSON.stringify(draftFields.map(id=>document.getElementById(id).value)));
+    } else {
+      localStorage.removeItem(draftKey);
+    }
+  }catch(error){ reportMessage.textContent = 'This browser could not save the draft.'; }
+}
+function restoreDraft(){
+  try{
+    const saved = JSON.parse(localStorage.getItem(draftKey));
+    if(!Array.isArray(saved)) return;
+    draftOpt.checked = true;
+    draftFields.forEach((id,index)=>{ document.getElementById(id).value = saved[index] || ''; });
+  }catch(error){ reportMessage.textContent = 'The saved draft could not be restored.'; }
+}
+draftOpt.addEventListener('change', saveDraft);
+draftFields.forEach(id=>document.getElementById(id).addEventListener('input', ()=>{
+  saveDraft();
+  reviewBox.hidden = true;
+  reviewedReport = null;
+}));
+document.getElementById('clear-draft').addEventListener('click', ()=>{
+  draftOpt.checked = false;
+  saveDraft();
+  reportMessage.textContent = 'Saved draft cleared.';
+});
+
+function reportButton(label, action){
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'voice-btn';
+  button.textContent = label;
+  button.addEventListener('click', action);
+  return button;
+}
+
+document.getElementById('submit-btn').addEventListener('click', async event=>{
   const title = document.getElementById('in-title').value.trim();
   const description = document.getElementById('in-desc').value.trim();
-  const location = document.getElementById('in-loc').value.trim();
-  document.getElementById('ticket-out').innerHTML = '';
-  const submittedPhotoUrl = selectedPhotoFile ? URL.createObjectURL(selectedPhotoFile) : null;
-
-  // A transcript the citizen hasn't confirmed yet must not be silently dropped.
+  const incident = document.getElementById('report-ward');
   if(vcPendingTranscript()){
-    vcMsg('Tap "Use This Report" to confirm your transcript, or Record Again.', true);
-    document.getElementById('vc-card').scrollIntoView({behavior:'smooth', block:'center'});
+    reportMessage.textContent = 'Review and confirm the voice transcript first.';
     return;
   }
-
-  // Basic validation
-  // A photo alone is enough: Gemini writes the title and description.
-  if(!selectedPhotoFile){
-    if(!title){ document.getElementById('in-title').focus(); vcMsg('Add a photo, or type a title and description.', true); return; }
-    if(!description){ document.getElementById('in-desc').focus(); vcMsg('Add a photo, or type a title and description.', true); return; }
+  if(!selectedPhotoFile && !(title || description)){
+    reportMessage.textContent = 'Describe the issue or attach a photo.';
+    document.getElementById('in-title').focus();
+    return;
   }
-
-  // Change button text to show loading state
-  const btn = document.getElementById('submit-btn');
-  const originalText = btn.innerHTML;
-  btn.innerHTML = (selectedPhotoFile && !(title && description)) ? 'Analysing photo…' : 'Submitting...';
-  btn.disabled = true;
-
-  // Prepare the data to match the app.py /api/issues endpoint expectations.
-  // Sent as FormData (not JSON) so the photo file, if any, can ride along
-  // in the same request — the backend detects multipart/form-data and
-  // parses accordingly.
-  const formData = new FormData();
-  formData.append('title', title);
-  formData.append('description', description);
-  formData.append('category_id', selectedCat); // Grabs from the global variable updated by the UI
-  // No ward_id here — the backend sets it from the logged-in citizen's
-  // home_ward_id (see /api/issues in app.py), so every submission lands
-  // in the reporter's actual ward instead of a hardcoded one.
-  formData.append('severity', selectedSev);    // Grabs from the global variable updated by the UI
-  // Coordinates: real GPS fix first; else geocode the address the citizen typed;
-  // else send none (the backend stores NULL) instead of a fake default pin.
-  let coords = (reportLat != null && reportLng != null) ? [reportLat, reportLng] : null;
-  if(!coords && location){
-    btn.innerHTML = 'Finding location…';
-    coords = await geocodeAddress(location);
+  if(selectedPhotoFile?.size > 4 * 1024 * 1024){
+    reportMessage.textContent = 'Choose a photo up to 4 MB.';
+    return;
   }
-  if(coords){
-    formData.append('latitude', coords[0]);
-    formData.append('longitude', coords[1]);
-  }
-  formData.append('location_text', location);
-  if(selectedPhotoFile){ formData.append('photo', selectedPhotoFile); }
-  btn.innerHTML = (selectedPhotoFile && !(title && description)) ? 'Analysing photo…' : 'Submitting...';
-
-  try {
-      // Call the Flask API at the correct endpoint using native fetch.
-      // No 'Content-Type' header here — the browser sets the multipart
-      // boundary itself; setting it manually breaks the upload.
-      const response = await fetch('/api/issues', {
-          method: 'POST',
-          body: formData
-      });
-
-      const result = await response.json();
-
-      // Check if the database insert was successful via the HTTP status code
-      if (response.ok && result.issue_id) {
-          // Display the newly generated issue code (e.g., TS-2501)
-          const ai = result.ai || {};
-          const toast = document.getElementById('toast');
-          const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-          const aiLine = ai.status === 'ok'
-            ? ` · Gemini triage: ${esc(ai.title || '')} · ${esc(ai.department || 'department')} · ${String(ai.severity || 'med').toUpperCase()}`
-            : '';
-          toast.innerHTML = `✓ Report received — Issue ID <span class="mono">${result.issue_code}</span> routed to ${ai.department || 'the relevant desk'}${aiLine}.`;
-          toast.classList.add('show');
-
-          // Show the structured ticket Gemini produced (same layout as My Reports).
-          document.getElementById('ticket-out').innerHTML = ticketHtml({
-            code: result.issue_code,
-            category: (catMap[ai.category] || {}).label || ai.category,
-            sev: ai.severity,
-            dept: ai.department,
-            location: location || (coords ? `${coords[0].toFixed(5)}, ${coords[1].toFixed(5)}` : 'Location not provided'),
-            status: 'Reported',
-            photo: submittedPhotoUrl,
-            summary: ai.summary
-          });
-
-          // Clear the form
-          document.getElementById('in-title').value='';
-          document.getElementById('in-desc').value='';
-          vcReset();
-          document.getElementById('upload-input').value = '';
-          selectedPhotoFile = null;
-          document.getElementById('upload-box').textContent = UPLOAD_BOX_DEFAULT_TEXT;
-          document.getElementById('upload-box').style.borderColor = '';
-          document.getElementById('upload-box').style.color = '';
-          document.getElementById('dup-box').classList.remove('show');
-          document.getElementById('dup-box').innerHTML='';
-
-          // Hide the success message after a few seconds
-          setTimeout(()=>document.getElementById('toast').classList.remove('show'), 4500);
-
-          // Re-pull the feed so the new report immediately shows up in
-          // Community Feed, My Reports, Around Me, etc. instead of only
-          // appearing after a manual page refresh.
-          loadIssues();
-      } else {
-          const toast = document.getElementById('toast');
-          toast.innerHTML = result.error || "Failed to submit report.";
-          toast.style.color = "red";
-          toast.classList.add('show');
-          setTimeout(()=>toast.classList.remove('show'), 4500);
-      }
-  } catch (error) {
-      console.error("Submission Error:", error);
-      alert("A network error occurred.");
-  }
-
-  // Restore button state
-  btn.innerHTML = originalText;
-  btn.disabled = false;
+  const payload = {
+    title, description, category_id: selectedCat, severity: selectedSev,
+    ward_id: incident.value ? Number(incident.value) : null,
+    location_text: document.getElementById('in-loc').value.trim(),
+    latitude: reportLat, longitude: reportLng, submission_key: reportKey
+  };
+  const photo = selectedPhotoFile;
+  const incidentLabel = incident.selectedOptions[0].textContent;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try{
+    if(payload.latitude == null && payload.location_text){
+      reportMessage.textContent = 'Checking the incident address…';
+      const coordinates = await geocodeAddress(payload.location_text);
+      if(coordinates) [payload.latitude, payload.longitude] = coordinates;
+    }
+    reviewedReport = {payload, photo};
+    reviewBox.replaceChildren();
+    reviewBox.hidden = false;
+    const heading = document.createElement('h4');
+    heading.textContent = 'Review your report';
+    const summary = document.createElement('p');
+    summary.textContent = [title || 'Photo report', incidentLabel, payload.location_text, photo?.name].filter(Boolean).join(' · ');
+    reviewBox.append(heading, summary);
+    const matches = await fetch('/api/issues/duplicate-check',{
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    }).then(response=>response.ok ? response.json() : []).catch(()=>[]);
+    if(!reviewedReport) return;
+    for(const match of matches){
+      reviewBox.append(reportButton('Follow possible duplicate ' + match.issue_code, async e=>{
+        const button = e.currentTarget;
+        const response = await fetch('/api/issues/follow/' + encodeURIComponent(match.issue_code), {method:'PUT'}).catch(()=>null);
+        reportMessage.textContent = response?.ok ? 'Following ' + match.issue_code : 'Could not follow this report. Try again.';
+        if(response?.ok){ button.disabled = true; loadIssues(); }
+      }));
+    }
+    reviewBox.append(reportButton(matches.length ? 'Submit separate report' : 'Confirm and submit', submitReviewedReport));
+    reportMessage.textContent = '';
+    reviewBox.querySelector('button').focus();
+  }finally{ button.disabled = false; }
 });
+
+async function submitReviewedReport(event){
+  if(!reviewedReport) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  const {payload, photo} = reviewedReport;
+  const form = new FormData();
+  for(const [key,value] of Object.entries(payload)) if(value != null) form.set(key,value);
+  if(photo) form.set('photo', photo);
+  const mode = document.getElementById('demo-provider');
+  if(mode) form.set('demo_provider', mode.value);
+  reportMessage.textContent = 'Submitting your report…';
+  try{
+    const response = await fetch('/api/issues', {method:'POST', body:form});
+    const result = await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(result.error || 'Could not submit. Try again.');
+    reportMessage.textContent = 'Report received · ' + result.issue_code + ' · ' + (result.ai?.reason || '');
+    document.getElementById('ticket-out').innerHTML = '<div class="case-details"><strong>Tracking code ' + safeText(result.issue_code) + '</strong><p>' + safeText(result.ai?.department || 'City review queue') + '</p><p>' + safeText(result.ai?.summary || '') + '</p></div>';
+    for(const id of draftFields) document.getElementById(id).value = '';
+    document.getElementById('upload-input').value = '';
+    document.getElementById('upload-box').textContent = UPLOAD_BOX_DEFAULT_TEXT;
+    selectedPhotoFile = null;
+    reportLat = reportLng = null;
+    reviewedReport = null;
+    reviewBox.hidden = true;
+    reportKey = crypto.randomUUID();
+    vcReset();
+    saveDraft();
+    await loadIssues();
+  }catch(error){
+    reportMessage.textContent = error.message === 'Failed to fetch' ? 'Connection lost. Your report is ready to retry.' : error.message;
+  }finally{ button.disabled = false; }
+}
 
 /* ---------------- Feed / Community ---------------- */
 function renderFeedFilters(){
@@ -1618,13 +1637,15 @@ function timeAgo(h){ if(h<1) return 'just now'; if(h<24) return h+'h ago'; retur
    steps from the client's current `status` field alone — this shows the
    actual issue_status_history rows (every real transition + when it
    happened), not just "where things stand right now". */
-let historyCache = {}; // dbId -> array of {id,status,changed_at} | 'loading' | 'error'
+let historyCache = {};
+let evidenceCache = {}; // dbId -> array of {id,status,changed_at} | 'loading' | 'error'
 
 async function loadHistory(dbId){
   if(historyCache[dbId] !== undefined) return; // already loading or loaded
   historyCache[dbId] = 'loading';
   try{
-    const res = await fetch(`/api/issues/${dbId}/history`);
+    const [res, evidence] = await Promise.all(['history','evidence'].map(part=>fetch(`/api/issues/${dbId}/${part}`)));
+    evidenceCache[dbId] = evidence.ok ? await evidence.json() : [];
     if(!res.ok) throw new Error(`history fetch failed: ${res.status}`);
     historyCache[dbId] = await res.json();
   }catch(err){
@@ -1660,37 +1681,59 @@ function timelineHtml(iss){
   return `<div class="timeline">` + hist.map((h,i)=>{
     const isLast = i===hist.length-1;
     const cls = isLast ? 'current' : 'done';
-    const label = REAL_STAGE_LABELS[h.status] || h.status;
+    const label = safeText(({assigned:'Assigned',evidence:'Repair photo',note:'Progress note',routing:'Routing updated'})[h.action] || REAL_STAGE_LABELS[h.status] || h.status);
     const when = h.changed_at ? new Date(h.changed_at).toLocaleString() : '';
-    return `<div class="tl-step ${cls}" title="${label}${when?' · '+when:''}"><div class="tl-line"></div><div class="tl-dot">${isLast?(i+1):'✓'}</div><div class="tl-lbl">${label}</div></div>`;
-  }).join('') + `</div>` + (flaggedIds.has(iss.id) ? `<div class="reopened-flag">🚩 You flagged this as not actually fixed</div>` : '');
+    return `<div class="tl-step ${cls}" title="${label}${when?' · '+when:''}"><div class="tl-line"></div><div class="tl-dot">${isLast?(i+1):'✓'}</div><div class="tl-lbl">${label}</div>${h.reason ? '<small>'+safeText(h.reason)+'</small>' : ''}</div>`;
+  }).join('') + `</div>` ;
 }
 
 function verifyHtml(iss){
-  if(iss.status!=='Resolved' || confirmedIds.has(iss.id) || flaggedIds.has(iss.id)) return '';
-  return `<div class="verify-box" data-id="${iss.id}">
-    <div class="q">Marked resolved — was this actually fixed?</div>
+  if(iss.status !== 'Resolved' || iss.by !== 'You') return '';
+  return `<div class="verify-box">
+    <p class="q">Did the repair fix the issue?</p>
+    <label>Reason if the repair is incomplete <input maxlength="500" class="repair-reason"></label>
     <div class="verify-btns">
-      <div class="verify-btn yes" data-id="${iss.id}" data-v="yes">👍 Yes, fixed</div>
-      <div class="verify-btn no" data-id="${iss.id}" data-v="no">👎 Not fixed</div>
+      <button class="verify-btn yes" data-id="${iss.id}" data-v="verify">Yes, fixed</button>
+      <button class="verify-btn no" data-id="${iss.id}" data-v="reopen">Request reopening</button>
     </div>
+    <p role="status" class="decision-message"></p>
   </div>`;
 }
-document.addEventListener('click', e=>{
-  const vb = e.target.closest('.verify-btn'); if(!vb) return;
-  const iss = issues.find(x=>x.id===vb.dataset.id); if(!iss) return;
-  if(vb.dataset.v==='yes'){
-    // Persisted: moves the issue to the final 'Verified' status.
-    confirmedIds.add(iss.id);
-    fetch(`/api/issues/${iss.dbId}/verify`, { method: 'POST' })
-      .then(res => { if(res.ok){ iss.status = 'Verified'; delete historyCache[iss.dbId]; } else { confirmedIds.delete(iss.id); } renderAll(); })
-      .catch(() => { confirmedIds.delete(iss.id); renderAll(); });
-  } else {
-    // "Not fixed" isn't persisted (no reopen table yet) — client-side only.
-    flaggedIds.add(iss.id);
-  }
-  renderAll();
+document.addEventListener('click', async event=>{
+  const button = event.target.closest('.verify-btn');
+  if(!button) return;
+  const issue = issues.find(row=>row.id===button.dataset.id);
+  if(!issue) return;
+  const panel = button.closest('.verify-box');
+  const message = panel.querySelector('.decision-message');
+  button.disabled = true;
+  try{
+    const response = await fetch(`/api/issues/${issue.dbId}/${button.dataset.v}`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision:issue.revision,reason:panel.querySelector('.repair-reason').value})
+    });
+    const payload = await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(payload.error || 'Could not save the decision.');
+    await loadIssues();
+  }catch(error){ message.textContent = error.message; }
+  finally{ button.disabled = false; }
 });
+
+function triageDetails(issue){
+  if(!issue.triage) return '';
+  const {submitted, recommendation, display} = issue.triage;
+  return `<div class="case-details"><h4>How your report was routed</h4>
+    <p><strong>Your selection</strong> ${safeText(catMap[submitted.category]?.label || 'Unspecified')} · ${safeText(submitted.severity)}</p>
+    <p><strong>Gemini</strong> ${safeText(recommendation.status === 'done' ? (catMap[recommendation.category]?.label || recommendation.department || 'No recommendation') : recommendation.status)}</p>
+    <p><strong>Accepted</strong> ${safeText(catMap[display.category]?.label || 'Unclassified')} · ${safeText(display.department || 'City review')}</p>
+    <p>${safeText(display.reason)}${display.model?.startsWith('demo-') ? ' · simulated' : ''}</p></div>`;
+}
+
+function repairEvidence(issue){
+  const photos = evidenceCache[issue.dbId] || [];
+  return `<div class="case-evidence">${issue.photo ? `<a href="${issue.photo}"><img src="${issue.photo}" alt="Photo included in the report"></a>` : ''}
+    ${photos.map(photo=>`<a href="${safeText(photo.url)}"><img src="${safeText(photo.url)}" alt="Field worker repair evidence"></a>`).join('')}</div>`;
+}
 
 function renderFeed(){
   let list = issues.filter(i=> activeFilter==='all' || i.cat===activeFilter);
@@ -1750,11 +1793,11 @@ function renderAroundMe(){
   const near = issues.filter(i=>i.distance<=activeRadius);
   const unresolved = near.filter(isActiveStage).length;
   const urgent = near.filter(i=>isActiveStage(i) && i.sev==='high').length;
-  const resolved = near.filter(i=>isResolvedStage(i) && i.hrs<=168).length;
+  const resolved = near.filter(isResolvedStage).length;
   document.getElementById('around-stats').innerHTML = `
     <div class="around-stat unresolved"><div class="dot-badge">🟠</div><div><div class="num">${unresolved}</div><div class="lbl">Unresolved issues</div></div></div>
     <div class="around-stat urgent"><div class="dot-badge">🔴</div><div><div class="num">${urgent}</div><div class="lbl">Urgent issues</div></div></div>
-    <div class="around-stat resolved"><div class="dot-badge">🟢</div><div><div class="num">${resolved}</div><div class="lbl">Recently resolved</div></div></div>`;
+    <div class="around-stat resolved"><div class="dot-badge">🟢</div><div><div class="num">${resolved}</div><div class="lbl">Resolved</div></div></div>`;
 }
 document.getElementById('radius-row').addEventListener('click', e=>{
   const opt = e.target.closest('.radius-opt'); if(!opt) return;
@@ -1769,14 +1812,11 @@ function renderWardPulse(){
   const resolvedCt = inWard.filter(isResolvedStage).length;
   const pct = Math.round((resolvedCt/total)*100);
   const active = inWard.filter(isActiveStage).length;
-  const resolvedWeek = inWard.filter(i=>isResolvedStage(i) && i.hrs<=168).length;
-  const avgDays = WARDS[selectedPulseWard] ? WARDS[selectedPulseWard].avgDays : 4.2;
+
   document.getElementById('pulse-bar-fill').style.width = pct+'%';
   document.getElementById('pulse-grid').innerHTML = `
     <div class="pulse-metric"><div class="v">${pct}%</div><div class="l">Issues resolved</div></div>
-    <div class="pulse-metric"><div class="v">${active}</div><div class="l">Active reports</div></div>
-    <div class="pulse-metric"><div class="v">${resolvedWeek}</div><div class="l">Resolved this week</div></div>
-    <div class="pulse-metric"><div class="v">${avgDays}d</div><div class="l">Avg. resolution</div></div>`;
+    <div class="pulse-metric"><div class="v">${active}</div><div class="l">Active reports</div></div>`;
 }
 document.getElementById('pulse-ward-select').addEventListener('change', e=>{
   selectedPulseWard = e.target.value; renderWardPulse();
@@ -1797,14 +1837,17 @@ function renderTrending(){
 function renderMyReports(){
   const mine = issues.filter(i=>i.by==='You');
   document.getElementById('myreports-count').textContent = mine.length + ' submitted';
+  mine.forEach(issue=>{ ticketStore[issue.id] = ticketFromIssue(issue); });
   document.getElementById('myreports-list').innerHTML = mine.map(i=>`
     <div class="card myreport-card">
       <div class="myreport-top">
-        <div><div class="t">${i.title}</div><div class="m">${i.id} · ${i.ward} · ${timeAgo(i.hrs)} ${i.aiModel && i.aiModel!=='fallback' ? '· ✨ Gemini triaged' : ''}</div></div>
+        <div><div class="t">${i.title}</div><div class="m">${i.id} · ${i.ward} · ${timeAgo(i.hrs)} ${i.triage?.recommendation.status === 'done' ? (i.aiModel.startsWith('demo-') ? '· Simulated triage' : '· Gemini triaged') : ''}</div></div>
         <span class="status-pill ${stagePillClass(i)}">${stageLabel(i)}</span>
       </div>
-      ${(i.aiSummary || i.aiDept) ? ticketHtml(ticketFromIssue(i)) : ''}
+      ${triageDetails(i)}
       ${timelineHtml(i)}
+      ${repairEvidence(i)}
+      <button type="button" class="ticket-share" data-ticket-share="${escapeHtml(i.id)}">Share ticket image</button>
       ${verifyHtml(i)}
     </div>`).join('') || '<div class="card" style="padding:30px;text-align:center;color:var(--ink-soft);">You haven&#39;t submitted any reports yet — head to the Report tab.</div>';
 }
@@ -1845,7 +1888,7 @@ function pinColor(i){
 function renderMap(){
   if(!mapInitialized || !markersLayer) return;
   markersLayer.clearLayers();
-  issues.forEach(i=>{
+  issues.filter(i=>i.lat != null && i.lng != null).forEach(i=>{
     const icon = L.divIcon({
       className:'issue-marker',
       html:`<div class="pin-dot" style="background:${pinColor(i)};transform:rotate(-45deg);"><span>${catFor(i).label[0]}</span></div>`,
@@ -1868,10 +1911,6 @@ function renderAlerts(){
   issues.filter(i=>i.by==='You').forEach(i=>{
     items.push({icon:'📣', bg:'#DBEAFE', t:`${i.id} status: ${stageLabel(i)}`, d:`"${i.title}" was updated.`, hrs:i.hrs, unread:i.hrs<24});
   });
-  items.push({icon:'👮', bg:'#FEF3C7', t:'Officer response on TS-2469', d:'Sector 62, Noida Water Desk: "Team dispatched, ETA 2 hours."', hrs:5, unread:true});
-  items.push({icon:'📍', bg:'#FEE2E2', t:'3 new nearby reports', d:'New issues logged within 1km of your saved location.', hrs:8, unread:true});
-  items.push({icon:'📢', bg:'#DCFCE7', t:'Sector 62, Noida announcement', d:'Monsoon drain-clearance drive scheduled for this weekend.', hrs:30, unread:false});
-  items.push({icon:'🚩', bg:'#FEE2E2', t:'TS-2398 reopened', d:'A citizen reported the manhole repair was not actually fixed.', hrs:14, unread:true});
   items.sort((a,b)=>a.hrs-b.hrs);
   document.getElementById('alerts-list').innerHTML = items.map(a=>`
     <div class="card alert-item ${a.unread?'unread':''}">
@@ -1885,10 +1924,10 @@ function renderImpact(){
   const mine = issues.filter(i=>i.by==='You');
   const resolvedMine = mine.filter(isResolvedStage).length;
   const votesReceived = mine.reduce((s,i)=>s+i.votes,0);
-  const confirmations = mine.filter(i=>confirmedIds.has(i.id)).length;
+  const confirmations = mine.filter(i=>i.status==='Verified').length;
   const points = mine.length*10 + votesReceived*2 + confirmations*15;
   document.getElementById('impact-points').textContent = points;
-  document.getElementById('impact-rank').textContent = 'Sector 62, Noida · Top 12%';
+  document.getElementById('impact-rank').textContent = 'Your reporting activity';
   document.getElementById('impact-stats').innerHTML = `
     <div class="card stat-card"><div class="num">${mine.length}</div><div class="lbl">Reports submitted</div></div>
     <div class="card stat-card"><div class="num">${resolvedMine}</div><div class="lbl">Reports resolved</div></div>
@@ -1900,8 +1939,7 @@ function renderImpact(){
     {ic:'✅', t:'Verified Voice', d:'Confirm a resolved fix', unlocked: confirmations>=1},
     {ic:'🔥', t:'Streak Keeper', d:'3 reports in a month', unlocked: mine.length>=3},
     {ic:'📢', t:'Community Voice', d:'Get 10+ upvotes', unlocked: votesReceived>=10},
-    {ic:'🚩', t:'Watchdog', d:'Flag an unresolved fix', unlocked: mine.some(i=>flaggedIds.has(i.id))},
-    {ic:'🏅', t:'Ward Champion', d:'Top 20% in your ward', unlocked: true},
+    {ic:'🚩', t:'Watchdog', d:'Flag an unresolved fix', unlocked: mine.some(i=>i.status==='Reopened')},
     {ic:'🌳', t:'Green Guardian', d:'Report a green-cover issue', unlocked: mine.some(i=>i.cat==='green')}
   ];
   document.getElementById('badge-grid').innerHTML = badges.map(b=>`
@@ -1933,6 +1971,13 @@ async function loadProfile(){
       '<option value="">No ward set</option>' +
       wards.map(w => `<option value="${w.ward_id}">${w.ward_name}</option>`).join('');
 
+    document.getElementById('report-ward').innerHTML = '<option value="">I’m not sure — send for review</option>' +
+      wards.map(w=>'<option value="' + w.ward_id + '">' + safeText(w.ward_name) + '</option>').join('');
+    const wardPulse = document.getElementById('pulse-ward-select');
+    wardPulse.innerHTML = wards.map(w=>'<option>'+safeText(w.ward_name)+'</option>').join('');
+    if(!wards.some(w=>w.ward_name===selectedPulseWard)) selectedPulseWard=wards[0]?.ward_name || 'No wards configured';
+    wardPulse.value=selectedPulseWard;
+    restoreDraft();
     if(meRes.ok){
       currentCitizen = await meRes.json();
       document.getElementById('profile-name').value = currentCitizen.display_name || '';
@@ -1992,16 +2037,13 @@ function activateTab(name){
   document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
   document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('active'));
   btn.classList.add('active');
+  document.body.dataset.workspaceTab = name;
   document.getElementById('panel-'+name).classList.add('active');
   if(name==='map'){
     setTimeout(()=>{
       initMap();
       if(leafletMap) leafletMap.invalidateSize();
     }, 60);
-  }
-  if(name==='report' && !gpsRequestedOnce){
-    gpsRequestedOnce = true;
-    requestGPSLocation();
   }
 }
 document.querySelectorAll('.tab-btn').forEach(btn=>{
@@ -2012,6 +2054,7 @@ document.addEventListener('click', e=>{
   activateTab(goto.dataset.goto);
   if(goto.dataset.focus){ activeFilter='all'; renderFeedFilters(); renderFeed(); }
 });
+document.getElementById('refresh-reports').addEventListener('click',loadIssues);
 const requestedTab = new URLSearchParams(location.search).get('tab');
 if(requestedTab) activateTab(requestedTab);
 

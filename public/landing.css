@@ -1,0 +1,31 @@
+:root{font-family:"Instrument Sans",system-ui,sans-serif;color:#17342d;background:#f5f3ea;--line:#ced7cd;--forest:#173f35}
+*{box-sizing:border-box}
+body{margin:0}
+a{color:inherit}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid #4d8069;outline-offset:4px}
+.site-header,footer{padding:18px max(5vw,18px);display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:18px;flex-wrap:wrap}
+.wordmark{display:flex;align-items:center;gap:9px;text-decoration:none;font-weight:800;font-size:19px}
+.wordmark span{display:grid;place-items:center;width:28px;height:28px;border-radius:5px;background:#dce9db}
+nav{display:flex;gap:22px;flex-wrap:wrap}
+nav a,footer a{text-underline-offset:4px}
+main{max-width:1550px;margin:auto;padding:0 max(5vw,18px)}
+.hero{display:grid;grid-template-columns:minmax(270px,.86fr) minmax(320px,1.14fr);align-items:center;gap:clamp(24px,5vw,90px);padding:clamp(38px,8vw,105px) 0 clamp(34px,6vw,82px)}
+.hero h1{font-size:clamp(43px,5.8vw,88px);line-height:.96;letter-spacing:-.062em;text-wrap:balance;margin:0}
+.hero p{font-size:clamp(16px,1.5vw,20px);line-height:1.6;color:#426055;max-width:38ch;margin:22px 0}
+.cta{display:flex;gap:10px;flex-wrap:wrap}
+.cta a{padding:12px 16px;border-radius:6px;text-decoration:none;font-weight:750;border:1px solid var(--forest)}
+.primary{background:var(--forest);color:#fff}
+.secondary{background:#e6ebe2}
+.product{background:#162528;color:#e7f3ef;margin:0;overflow:hidden;border-radius:10px;box-shadow:0 18px 50px #1938302b}
+.product figcaption{display:flex;justify-content:space-between;gap:10px;padding:12px 15px;font-size:14px;border-bottom:1px solid #496460}
+.product figcaption span{color:#bad0c6}
+.product img{width:100%;height:auto;display:block}
+.workflow{border-top:1px solid var(--line);padding:25px 0 42px}
+.workflow h2{font-size:clamp(26px,4vw,48px);letter-spacing:-.045em;margin:0 0 20px}
+.workflow dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0}
+.workflow dl>div{border-left:2px solid #8da99c;padding:0 12px}
+.workflow dt{font-weight:750}
+.workflow dd{margin:7px 0 0;line-height:1.55;color:#426055}
+footer{border-top:1px solid var(--line);border-bottom:0;color:#426055}
+@media(max-width:760px){.hero{grid-template-columns:1fr}.workflow dl{grid-template-columns:1fr;gap:20px}.site-header,footer{padding:14px 18px}}
