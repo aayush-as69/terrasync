@@ -28,7 +28,7 @@ import string
 import hmac
 import hashlib
 import base64
-import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +46,8 @@ from flask import Flask, request, jsonify, g, send_from_directory, abort
 
 import evidence
 import locations
+import notification_jobs
+import operations_management
 
 load_dotenv()
 
@@ -126,6 +128,7 @@ GEMINI_ENABLED = os.environ.get("GEMINI_ENABLED", "true").lower() == "true"
 AI_AUTO_ASSIGN = not DEMO_MODE and os.environ.get("AI_AUTO_ASSIGN", "true").lower() == "true"
 # Cost guard: max Gemini-analysed reports per citizen per hour (extra reports are still filed).
 AI_MAX_PER_CITIZEN_PER_HOUR = int(os.environ.get("AI_MAX_PER_CITIZEN_PER_HOUR", 10))
+AI_MAX_PER_HOUR = int(os.environ.get("AI_MAX_PER_HOUR", 120))
 # Duplicate check: only open issues within this radius count as candidates.
 DUPLICATE_RADIUS_METERS = int(os.environ.get("DUPLICATE_RADIUS_METERS", 300))
 
@@ -208,32 +211,22 @@ def _send_twilio(phone, message):
     )
     token = base64.b64encode(f"{TWILIO_ACCOUNT_SID}:{TWILIO_AUTH_TOKEN}".encode()).decode()
     req.add_header("Authorization", f"Basic {token}")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            resp.read()
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Twilio HTTP {e.code}: {e.read().decode(errors='replace')[:200]}")
+    with urllib.request.urlopen(req, timeout=10) as response:
+        response_data = json.load(response)
+        return response_data.get("sid")
 
 
 def send_sms(phone, message):
-    """Send one SMS through the configured provider. Raises on failure."""
+    """Return provider acceptance evidence when available."""
     if SMS_PROVIDER == "console":
-        print(f"[DEV SMS to {phone}]: {message}")
-    elif SMS_PROVIDER == "twilio":
-        _send_twilio(phone, message)
-    else:
-        raise NotImplementedError("Set SMS_PROVIDER=twilio (or console for local dev)")
+        if DEV_MODE and "code is " in message:
+            print(f"[DEV SMS]: {message}")
+        return None
+    if SMS_PROVIDER == "twilio":
+        return _send_twilio(phone, message)
+    raise NotImplementedError("Configure an SMS provider.")
 
 
-# ---------------------------------------------------------------------------
-# Complaint-tracking SMS notifications
-#
-# Citizens get a text when their complaint is received, assigned to a
-# department, or changes status. Sending never blocks or breaks the request
-# that triggered it: the message is logged to sms_log, then delivered on a
-# background thread, which records sent/failed. Citizens who switched off
-# "status changes" (citizen_notification_prefs) are skipped.
-# ---------------------------------------------------------------------------
 SEVERITY_LABEL = {"high": "High", "med": "Medium", "low": "Low"}
 STATUS_LABEL = {"Acknowledged": "Acknowledged", "InProgress": "In Progress",
                 "Resolved": "Resolved", "Verified": "Verified"}
@@ -251,6 +244,8 @@ def build_sms_text(event, code, category, severity, detail):
         return msg
     if event == "assigned":
         return f"TerraSync: Complaint {ref} has been assigned to {detail or 'the relevant department'}."
+    if detail == "Delayed":
+        return f"TerraSync: Work on complaint {ref} is delayed and has been escalated."
     label = STATUS_LABEL.get(detail, detail)
     if detail == "Resolved":
         return f"TerraSync: Complaint {ref} has been marked Resolved. Please confirm in the TerraSync app if it is fixed."
@@ -259,64 +254,28 @@ def build_sms_text(event, code, category, severity, detail):
     return f"TerraSync: Complaint {ref} is now {label}."
 
 
-def _deliver_sms_async(log_id, phone, message):
-    def run():
-        status, err = ("simulated" if SMS_PROVIDER == "console" else "sent"), None
-        try:
-            send_sms(phone, message)
-        except Exception as error:  # never let a provider problem escape the thread
-            status, err = "failed", type(error).__name__
-            logger.warning("SMS request failed for log %s", log_id)
-        try:
-            conn = pymysql.connect(**DB_CONFIG)
-            try:
-                with conn.cursor() as cur:
-                    cur.execute("UPDATE sms_log SET status = %s, error = %s WHERE log_id = %s",
-                                (status, err, log_id))
-            finally:
-                conn.close()
-        except Exception:
-            logger.exception("Could not update sms_log %s", log_id)
-    threading.Thread(target=run, daemon=True).start()
-
-
-def notify_citizen(cur, issue_id, event, detail=None):
-    """event: 'received' | 'assigned' | 'status'. For 'received'/'assigned',
-    detail is a department name; for 'status' it is the new status.
-    Best-effort: any error is logged and swallowed."""
+def queue_sms(cur, issue_id, event, detail=None):
     if not SMS_NOTIFICATIONS_ENABLED:
         return
-    try:
-        cur.execute(
-            """SELECT i.issue_code, i.severity, c.citizen_id, c.phone, cat.category_name,
-                      COALESCE(p.notify_status_changes, TRUE) AS wants_sms
-               FROM issues i
-               JOIN citizens c ON c.citizen_id = i.citizen_id
-               LEFT JOIN issue_categories cat ON cat.category_id = i.category_id
-               LEFT JOIN citizen_notification_prefs p ON p.citizen_id = c.citizen_id
-               WHERE i.issue_id = %s""",
-            (issue_id,),
-        )
-        row = cur.fetchone()
-        if not row:
-            return
-        log_event = detail if event == "status" else event
-        message = build_sms_text(event, row["issue_code"], row["category_name"], row["severity"], detail)
-        skip = None
-        if not row["phone"]:
-            skip = "citizen has no phone number"
-        elif not row["wants_sms"]:
-            skip = "citizen turned off status notifications"
-        cur.execute(
-            """INSERT INTO sms_log (issue_id, citizen_id, event, phone, message, status, error)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-            (issue_id, row["citizen_id"], log_event, row["phone"], message,
-             "skipped" if skip else "queued", skip),
-        )
-        if not skip:
-            _deliver_sms_async(cur.lastrowid, row["phone"], message)
-    except Exception:
-        logger.exception("SMS notification failed for issue %s (%s)", issue_id, event)
+    cur.execute(
+        """SELECT i.issue_code,i.severity,c.citizen_id,c.phone,cat.category_name,
+                  COALESCE(p.notify_status_changes,TRUE) AS wants_sms
+           FROM issues i JOIN citizens c ON c.citizen_id=i.citizen_id
+           LEFT JOIN issue_categories cat ON cat.category_id=i.category_id
+           LEFT JOIN citizen_notification_prefs p ON p.citizen_id=c.citizen_id
+           WHERE i.issue_id=%s""", (issue_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return
+    message = build_sms_text(event, row["issue_code"], row["category_name"], row["severity"], detail)
+    queued = bool(row["phone"] and row["wants_sms"])
+    cur.execute(
+        """INSERT INTO sms_log (issue_id,citizen_id,event,phone,message,status,next_attempt_at)
+           VALUES (%s,%s,%s,%s,%s,%s,IF(%s,NOW(),NULL))""",
+        (issue_id, row["citizen_id"], detail if event == "status" else event,
+         row["phone"], message, "queued" if queued else "skipped", queued),
+    )
 
 
 INDIAN_MOBILE_RE = re.compile(r"^[6-9]\d{9}$")
@@ -454,16 +413,24 @@ def duplicate_candidates(similar_issues, lat, lng):
     return out[:5]
 
 
-def ai_over_hourly_limit(cur, citizen_id):
-    """Per-citizen AI cost guard: past the limit the report is still filed,
-    just without Gemini."""
-    cur.execute(
-        """SELECT COUNT(*) AS n FROM issues
-           WHERE citizen_id = %s AND ai_status = 'done'
-             AND ai_processed_at > (NOW() - INTERVAL 1 HOUR)""",
-        (citizen_id,),
-    )
-    return cur.fetchone()["n"] >= AI_MAX_PER_CITIZEN_PER_HOUR
+def reserve_ai_analysis(citizen_id):
+    """Reserve both quotas atomically before starting any provider call."""
+    limits = {"gemini:system": AI_MAX_PER_HOUR, f"gemini:citizen:{citizen_id}": AI_MAX_PER_CITIZEN_PER_HOUR}
+    bucket = (int(time.time()) // 3600) * 4
+    with transaction() as cur:
+        hashes = []
+        for name, limit in limits.items():
+            fingerprint = hmac.new(SECRET_KEY.encode(), name.encode(), hashlib.sha256).digest()
+            cur.execute("""INSERT INTO auth_request_counts (bucket,key_hash,attempts) VALUES (%s,%s,0)
+                           ON DUPLICATE KEY UPDATE key_hash=key_hash""", (bucket, fingerprint))
+            cur.execute("SELECT attempts FROM auth_request_counts WHERE bucket=%s AND key_hash=%s FOR UPDATE",
+                        (bucket, fingerprint))
+            if cur.fetchone()["attempts"] >= limit:
+                return False
+            hashes.append(fingerprint)
+        cur.executemany("UPDATE auth_request_counts SET attempts=attempts+1 WHERE bucket=%s AND key_hash=%s",
+                        [(bucket, fingerprint) for fingerprint in hashes])
+    return True
 
 
 def auto_route_to_department(cur, department, ward_id):
@@ -481,8 +448,9 @@ def auto_route_to_department(cur, department, ward_id):
            WHERE d.dept_name = %s
              AND s.ward_id = %s
              AND s.is_active = TRUE AND s.role = 'field_officer' AND s.duty_status IN ('available', 'onsite')
-           ORDER BY CASE s.duty_status WHEN 'available' THEN 0 WHEN 'onsite' THEN 1 ELSE 2 END,
-                    s.staff_id
+           ORDER BY (SELECT COUNT(*) FROM issues x WHERE x.assigned_staff_id=s.staff_id
+                       AND x.status NOT IN ('Resolved','Verified')),
+                    CASE s.duty_status WHEN 'available' THEN 0 ELSE 1 END,s.staff_id
            LIMIT 1""",
         (department, ward_id),
     )
@@ -625,12 +593,11 @@ def citizen_verify_otp():
     if not phone:
         return jsonify({"error": "Enter a valid 10-digit Indian mobile number"}), 400
 
-    db = get_db()
-    with db.cursor() as cur:
+    with transaction() as cur:
         cur.execute(
             """SELECT otp_id, otp_hash, attempts FROM citizen_otp_codes
                WHERE phone = %s AND consumed_at IS NULL AND expires_at > NOW()
-               ORDER BY otp_id DESC LIMIT 1""",
+               ORDER BY otp_id DESC LIMIT 1 FOR UPDATE""",
             (phone,),
         )
         row = cur.fetchone()
@@ -648,8 +615,6 @@ def citizen_verify_otp():
             cur.execute("UPDATE citizen_otp_codes SET attempts = attempts + 1 WHERE otp_id = %s", (row["otp_id"],))
             return jsonify({"error": "Invalid or expired code"}), 400
 
-    db = get_db()
-    with db.cursor() as cur:
         cur.execute("UPDATE citizen_otp_codes SET consumed_at = NOW() WHERE otp_id = %s", (row["otp_id"],))
         # find or create the citizen — OTP login doubles as signup on first use
         cur.execute("SELECT citizen_id FROM citizens WHERE phone = %s", (phone,))
@@ -895,12 +860,11 @@ def staff_verify_otp():
     staff_id = data.get("staff_id")
     otp = data.get("otp", "")
 
-    db = get_db()
-    with db.cursor() as cur:
+    with transaction() as cur:
         cur.execute(
             """SELECT otp_id, otp_hash, attempts FROM staff_otp_codes
                WHERE staff_id = %s AND consumed_at IS NULL AND expires_at > NOW()
-               ORDER BY otp_id DESC LIMIT 1""",
+               ORDER BY otp_id DESC LIMIT 1 FOR UPDATE""",
             (staff_id,),
         )
         row = cur.fetchone()
@@ -916,7 +880,6 @@ def staff_verify_otp():
             cur.execute("UPDATE staff_otp_codes SET attempts = attempts + 1 WHERE otp_id = %s", (row["otp_id"],))
             return jsonify({"error": "Invalid or expired code"}), 401
 
-    with db.cursor() as cur:
         cur.execute("UPDATE staff_otp_codes SET consumed_at = NOW() WHERE otp_id = %s", (row["otp_id"],))
 
         session_id = str(uuid.uuid4())
@@ -945,7 +908,7 @@ def staff_logout():
 
 
 @app.get("/api/staff/me")
-@require_staff()
+@require_staff(["super_admin", "dept_head", "field_officer", "platform_admin"])
 def staff_me():
     return jsonify(g.staff)
 
@@ -973,11 +936,6 @@ def record_event(cur, issue_id, status, action, actor_type, actor_id, reason=Non
            VALUES (%s, %s, %s, %s, %s, %s)""",
         (issue_id, status, action, actor_type, actor_id, reason),
     )
-
-
-def notify_after_commit(issue_id, event, detail=None):
-    with get_db().cursor() as cur:
-        notify_citizen(cur, issue_id, event, detail)
 
 
 def cleanup_upload(key):
@@ -1054,7 +1012,6 @@ def create_issue():
                 return jsonify(error="Choose a listed incident ward."), 400
         ward_id = ward_row["ward_id"] if ward_row else None
         categories, departments, similar_issues = get_ai_context(cur, ward_id, selected_category or None)
-        over_limit = ai_over_hourly_limit(cur, citizen_id)
 
     category_map = dict(categories)
     candidates = duplicate_candidates(similar_issues, latitude, longitude)
@@ -1073,9 +1030,9 @@ def create_issue():
     if DEMO_MODE:
         res = demo_triage(data.get("demo_provider"), title, description, selected_category, category_map, departments)
     elif not GEMINI_ENABLED:
-        res = gemini_service.AnalysisResult(status="skipped", error="GEMINI_ENABLED=false")
-    elif over_limit:
-        res = gemini_service.AnalysisResult(status="skipped", error="AI hourly limit reached for this account")
+        res = gemini_service.AnalysisResult(status="skipped", error="Gemini is disabled")
+    elif not reserve_ai_analysis(citizen_id):
+        res = gemini_service.AnalysisResult(status="skipped", error="The hourly analysis budget has been reached")
     else:
         res = gemini_service.analyze_report(
             title=title,
@@ -1108,7 +1065,7 @@ def create_issue():
     if not ward_row:
         reason = "Incident ward needs confirmation"
     elif res.status != "done":
-        reason = "Provider unavailable" if res.status == "failed" else "AI analysis skipped"
+        reason = "Provider unavailable" if res.status == "failed" else res.error or "AI analysis skipped"
     elif candidates or res.duplicate_code:
         reason = "Possible duplicate needs review"
     elif policy["needs_review"] or department not in departments:
@@ -1133,6 +1090,7 @@ def create_issue():
         "recommendation": {"category": res.category_id, "severity": res.severity, "department": res.department,
                            "title": res.title, "summary": res.summary, "status": res.status},
         "display": display,
+        "provider_latency_ms": res.latency_ms if not DEMO_MODE else None,
     }
 
     storage_key = None
@@ -1146,6 +1104,9 @@ def create_issue():
         with transaction() as cur:
             cur.execute("SELECT MIN(dept_id) AS id FROM departments WHERE dept_name=%s", (department,))
             department_id = cur.fetchone()["id"]
+            policy_hours = operations_management.select_sla(
+                cur, category_id, department_id, severity, ward_row["sla_hours"] if ward_row else None
+            )
             routed_id = auto_route_to_department(cur, department, ward_id) if AI_AUTO_ASSIGN and not review else None
             if routed_id:
                 cur.execute("SELECT full_name FROM staff WHERE staff_id=%s", (routed_id,))
@@ -1154,15 +1115,16 @@ def create_issue():
                 """INSERT INTO issues
                    (issue_code, citizen_id, title, description, category_id, severity, ward_id, ward_source,
                     latitude, longitude, location_text, photo_url, department_id, assigned_staff_id,
-                    sla_due_at, submission_key, triage, ai_status, ai_model, ai_needs_review,
+                    sla_due_at, sla_warning_hours, sla_escalation_hours, submission_key, triage, ai_status, ai_model, ai_needs_review,
                     ai_summary, ai_department, ai_risk, ai_detected_language, ai_category_id,
                     ai_severity, ai_confidence, ai_duplicate_signal, ai_similar_issue_code, ai_processed_at)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,DATE_ADD(NOW(), INTERVAL %s HOUR),
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,DATE_ADD(NOW(), INTERVAL %s HOUR),%s,%s,
                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())""",
                 (f"TS-PENDING-{uuid.uuid4().hex}", citizen_id, display["title"][:255],
                  description or display["summary"] or "Photo submitted for staff review.", category_id, severity,
                  ward_id, "confirmed" if ward_row else "unresolved", latitude, longitude, location_text,
-                 storage_key, department_id, routed_id, ward_row["sla_hours"] if ward_row else None,
+                 storage_key, department_id, routed_id, policy_hours["resolution_hours"] if ward_row else None,
+                 policy_hours["warning_hours"], policy_hours["escalation_hours"],
                  key, json.dumps(snapshot), res.status, display["model"], review, display["summary"], department,
                  display["risk"], display["language"], res.category_id if res.category_id in category_map else None,
                  res.severity, display["confidence"] or 0, display["duplicate_signal"], display["similar_issue_code"]),
@@ -1172,7 +1134,9 @@ def create_issue():
             cur.execute("UPDATE issues SET issue_code=%s WHERE issue_id=%s", (issue_code, issue_id))
             record_event(cur, issue_id, "Reported", "reported", "citizen", citizen_id, reason)
             if routed_id:
-                record_event(cur, issue_id, "Reported", "assigned", "system", None, "Validated automatic routing")
+                record_event(cur, issue_id, "Reported", "assigned", "system", None,
+                             f"Validated routing to staff {routed_id}; department, ward, active workload, availability")
+            queue_sms(cur, issue_id, "received", department if routed_id else None)
     except pymysql.err.IntegrityError:
         cleanup_upload(storage_key)
         with get_db().cursor() as cur:
@@ -1182,7 +1146,6 @@ def create_issue():
     except Exception:
         cleanup_upload(storage_key)
         raise
-    notify_after_commit(issue_id, "received", department if routed_id else None)
     return jsonify(issue_id=issue_id, issue_code=issue_code, ai=display), 201
 
 
@@ -1218,6 +1181,38 @@ def citizen_list_issues():
         )
         issues = cur.fetchall()
     return jsonify([json_issue(issue) for issue in issues])
+
+
+@app.route("/api/citizen/notification-preferences", methods=["GET", "PATCH"])
+@require_citizen
+def citizen_notification_preferences():
+    citizen_id = g.citizen["citizen_id"]
+    with get_db().cursor() as cur:
+        if request.method == "PATCH":
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or type(data.get("status_sms")) is not bool:
+                return jsonify(error="Supply a status_sms preference."), 400
+            cur.execute(
+                """INSERT INTO citizen_notification_prefs (citizen_id,notify_status_changes) VALUES (%s,%s)
+                   ON DUPLICATE KEY UPDATE notify_status_changes=%s""",
+                (citizen_id, data["status_sms"], data["status_sms"]),
+            )
+        cur.execute("SELECT notify_status_changes FROM citizen_notification_prefs WHERE citizen_id=%s", (citizen_id,))
+        row = cur.fetchone()
+    return jsonify(status_sms=bool(row["notify_status_changes"]) if row else True)
+
+
+@app.get("/api/citizen/notifications")
+@require_citizen
+def citizen_notifications():
+    with get_db().cursor() as cur:
+        cur.execute("""
+            SELECT h.id,i.issue_code,h.status,h.action,h.changed_at
+            FROM issue_status_history h JOIN issues i ON i.issue_id=h.issue_id
+            WHERE i.citizen_id=%s AND h.action IN ('reported','assigned','status','reopened','verified','escalated')
+            ORDER BY h.id DESC LIMIT 50
+        """, (g.citizen["citizen_id"],))
+        return jsonify([{**event, "changed_at": event["changed_at"].isoformat() + "Z"} for event in cur.fetchall()])
 
 
 @app.get("/api/issues/feed")
@@ -1289,7 +1284,7 @@ SLA_STATE = """CASE
         CASE WHEN r.resolved_at IS NULL THEN 'unknown'
              WHEN r.resolved_at <= i.sla_due_at THEN 'met' ELSE 'breached' END
     WHEN NOW() > i.sla_due_at THEN 'overdue'
-    WHEN DATE_ADD(NOW(), INTERVAL 4 HOUR) >= i.sla_due_at THEN 'duesoon'
+    WHEN DATE_ADD(NOW(), INTERVAL i.sla_warning_hours HOUR) >= i.sla_due_at THEN 'duesoon'
     ELSE 'ontrack' END"""
 
 
@@ -1409,8 +1404,8 @@ def citizen_decision(issue_id):
             return stale_response(issue)
         cur.execute("UPDATE issues SET status=%s, revision=revision+1 WHERE issue_id=%s", (status, issue_id))
         record_event(cur, issue_id, status, "reopened" if reopen else "verified", "citizen", citizen_id, reason)
-    if reopen:
-        notify_after_commit(issue_id, "status", status)
+        if reopen:
+            queue_sms(cur, issue_id, "status", status)
     return jsonify(success=True, status=status, revision=issue["revision"] + 1)
 
 
@@ -1423,7 +1418,7 @@ def staff_get_issues():
             SELECT i.issue_id AS id, i.issue_code, i.title, i.description AS desc_text,
                    i.severity AS sev, i.status, i.latitude AS lat, i.longitude AS lng,
                    i.photo_url, i.created_at, i.assigned_staff_id, i.department_id, i.revision,
-                   i.ward_source, i.sla_due_at, {SLA_STATE} AS sla_state, i.location_text,
+                   i.ward_source, i.sla_due_at, i.escalation_level, {SLA_STATE} AS sla_state, i.location_text,
                    i.triage, w.ward_name AS ward, cat.category_id AS cat, cat.category_name AS cat_label,
                    ast.full_name AS officer_name, d.dept_name AS department, i.ai_summary, i.ai_department,
                    i.ai_risk, i.ai_detected_language, i.ai_duplicate_signal, i.ai_similar_issue_code,
@@ -1472,6 +1467,15 @@ def staff_dashboard_kpis():
     return jsonify(totals=totals, wards=wards, departments=departments)
 
 
+@app.get("/api/staff/ward-boundaries")
+@require_staff(["super_admin", "dept_head"])
+def staff_ward_boundaries():
+    try:
+        return jsonify(locations.ward_boundary_collection())
+    except (OSError, ValueError, KeyError, TypeError):
+        return jsonify(error="Ward boundaries are unavailable."), 503
+
+
 @app.get("/api/staff/config")
 @require_staff()
 def staff_configuration():
@@ -1480,7 +1484,9 @@ def staff_configuration():
         wards = cur.fetchall()
         cur.execute("SELECT dept_id, dept_name FROM departments ORDER BY dept_name")
         departments = cur.fetchall()
-    return jsonify(wards=wards, departments=departments)
+        cur.execute("SELECT category_id,category_name FROM issue_categories ORDER BY category_name")
+        categories = cur.fetchall()
+    return jsonify(wards=wards, departments=departments, categories=categories)
 
 
 @app.patch("/api/staff/wards/<int:ward_id>/sla")
@@ -1572,29 +1578,39 @@ def staff_update_issue(issue_id):
                     return jsonify(error="Attach a repair photo before marking the issue resolved."), 400
             events.append(("status", reason))
         if assigned_id != issue["assigned_staff_id"]:
-            events.append(("assigned" if assigned_id else "unassigned", reason or "Supervisor dispatch"))
+            assignment = f"Supervisor dispatch to staff {assigned_id}" if assigned_id else "Supervisor removed assignment"
+            events.append(("assigned" if assigned_id else "unassigned", f"{assignment}: {reason}"[:500] if reason else assignment))
         if ward_requested or department_requested:
             events.append(("routing", reason))
+        if data.get("request_reassignment") is True:
+            if staff["role"] != "field_officer" or not reason or events:
+                return jsonify(error="Assigned field officers must supply a separate reassignment reason."), 400
+            events.append(("reassignment_requested", reason))
         if not events and reason:
             events.append(("note", reason))
         if not events:
             return jsonify(success=True, revision=issue["revision"])
+        warning = issue["sla_warning_hours"]
+        escalation = issue["sla_escalation_hours"]
+        deadline_hours = None
+        if ward_requested and issue["sla_due_at"] is None:
+            policy = operations_management.select_sla(cur, issue["category_id"], department_id, issue["severity"], ward["sla_hours"])
+            deadline_hours, warning, escalation = policy["resolution_hours"], policy["warning_hours"], policy["escalation_hours"]
         cur.execute(
             """UPDATE issues SET status=%s, assigned_staff_id=%s, department_id=%s,
                ward_id=%s, ward_source=%s, sla_due_at=COALESCE(sla_due_at,DATE_ADD(NOW(),INTERVAL %s HOUR)),
-               revision=revision+1 WHERE issue_id=%s""",
+               sla_warning_hours=%s,sla_escalation_hours=%s,revision=revision+1 WHERE issue_id=%s""",
             (status, assigned_id, department_id, ward_id, "confirmed" if ward_requested else issue["ward_source"],
-             ward["sla_hours"] if ward_requested else None, issue_id),
+             deadline_hours, warning, escalation, issue_id),
         )
         for action, detail in events:
             record_event(cur, issue_id, status, action, "staff", staff["staff_id"], detail)
 
-    if status != issue["status"]:
-        notify_after_commit(issue_id, "status", status)
-    if assigned_id and assigned_id != issue["assigned_staff_id"]:
-        with get_db().cursor() as cur:
+        if status != issue["status"]:
+            queue_sms(cur, issue_id, "status", status)
+        if assigned_id and assigned_id != issue["assigned_staff_id"]:
             cur.execute("SELECT dept_name FROM departments WHERE dept_id=%s", (department_id,))
-            notify_after_commit(issue_id, "assigned", cur.fetchone()["dept_name"])
+            queue_sms(cur, issue_id, "assigned", cur.fetchone()["dept_name"])
     return jsonify(success=True, revision=issue["revision"] + 1)
 
 
@@ -1743,9 +1759,9 @@ def staff_get_officers():
 # ---------------------------------------------------------------------------
 # Serve the HTML prototypes as static files
 # ---------------------------------------------------------------------------
-@app.errorhandler(413)
-def oversized_request(_error):
-    return jsonify(error="Choose a photo up to 4 MB."), 413
+@app.before_request
+def assign_request_id():
+    g.request_id = uuid.uuid4().hex
 
 
 @app.before_request
@@ -1754,6 +1770,48 @@ def restrict_cross_origin_writes():
     if origin and request.method in ("POST", "PUT", "PATCH", "DELETE"):
         if origin not in (f"https://{request.host}", f"http://{request.host}"):
             abort(403)
+
+
+LOGIN_LIMITS = {"citizen_login_email": 30, "staff_login": 30, "citizen_register": 12,
+                "citizen_verify_otp": 45, "staff_verify_otp": 45, "citizen_send_otp": 20}
+
+
+@app.before_request
+def limit_auth_requests():
+    limit = LOGIN_LIMITS.get(request.endpoint)
+    if not limit or request.method != "POST":
+        return
+    ip = request.remote_addr or "unknown"
+    secret = hmac.new(SECRET_KEY.encode(), f"{request.endpoint}:{ip}".encode(), hashlib.sha256).digest()
+    bucket = int(time.time()) // 900
+    with transaction() as cur:
+        cur.execute("""INSERT INTO auth_request_counts (bucket,key_hash) VALUES (%s,%s)
+                       ON DUPLICATE KEY UPDATE attempts=LEAST(attempts+1,65535)""", (bucket, secret))
+        cur.execute("SELECT attempts FROM auth_request_counts WHERE bucket=%s AND key_hash=%s", (bucket, secret))
+        if cur.fetchone()["attempts"] > limit:
+            response = jsonify(error="Too many requests. Try again later.")
+            response.headers["Retry-After"] = str(900 - int(time.time()) % 900)
+            return response, 429
+
+
+@app.after_request
+def protect_response(response):
+    response.headers["X-Request-ID"] = g.request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+        if response.status_code >= 500:
+            logger.warning("api_failure request_id=%s endpoint=%s status=%d",
+                           g.request_id, request.endpoint, response.status_code)
+    return response
+
+
+@app.errorhandler(413)
+def oversized_request(_error):
+    return jsonify(error="Choose a photo up to 4 MB."), 413
+
 
 
 def demo_triage(mode, title, description, category, categories, departments):
@@ -1866,6 +1924,26 @@ def seed_demo(reset):
     click.echo("Demo records ready. Open /demo.")
 
 
+operations_management.register_management_routes(app, get_db, require_staff, staff_scope, transaction, record_event)
+
+
+@app.cli.command("process-operations")
+@click.option("--watch", is_flag=True, help="Run repeatedly in a separate worker process.")
+@click.option("--limit", default=50, type=click.IntRange(1, 500))
+def process_operations(watch, limit):
+    """Sweep SLA breaches and claim a bounded batch of SMS records."""
+    while True:
+        with app.app_context():
+            with get_db().cursor() as cur:
+                cur.execute("DELETE FROM auth_request_counts WHERE bucket < %s LIMIT 1000", (int(time.time()) // 900 - 96,))
+            escalated = operations_management.escalate_due_cases(transaction, record_event, queue_sms, limit)
+            messages = notification_jobs.dispatch_sms(transaction, send_sms, SMS_PROVIDER, limit) if SMS_NOTIFICATIONS_ENABLED else 0
+            logger.info("operations_job escalated=%s sms_processed=%s", escalated, messages)
+        if not watch:
+            break
+        time.sleep(30)
+
+
 @app.get("/healthz")
 def healthz():
     return jsonify({"status": "ok", "service": "terrasync"}), 200
@@ -1875,7 +1953,7 @@ def healthz():
 def readyz():
     try:
         with get_db().cursor() as cur:
-            cur.execute("SELECT revision FROM issues LIMIT 1")
+            cur.execute("SELECT escalation_level FROM issues LIMIT 1")
     except pymysql.MySQLError:
         return jsonify(status="unavailable"), 503
     return jsonify(status="ready")

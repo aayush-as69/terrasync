@@ -32,3 +32,15 @@ def matching_wards(latitude, longitude):
         ward_id for ward_id, geometry in _boundaries(filename, Path(filename).stat().st_mtime_ns)
         if geometry.covers(point)
     }
+
+
+def ward_boundary_collection():
+    """Return operator-supplied ward shapes, if available."""
+    from shapely.geometry import mapping
+
+    filename = os.getenv("WARD_BOUNDARIES_FILE")
+    boundaries = _boundaries(filename, Path(filename).stat().st_mtime_ns) if filename else []
+    return {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"ward_id": ward_id}, "geometry": mapping(geometry)}
+        for ward_id, geometry in boundaries
+    ]}

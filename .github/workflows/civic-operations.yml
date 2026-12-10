@@ -45,6 +45,7 @@ jobs:
           git show 0bd1a39735c02ed7f931286accb8ddc7531c7453:schema.sql > /tmp/terrasync-legacy.sql
           docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci < /tmp/terrasync-legacy.sql
           docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci terrasync < migrations/005_civic_operations.sql
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -pdisposable-ci terrasync < migrations/006_operations_management.sql
           TERRASYNC_TEST_MYSQL=1 python -m unittest discover -s tests -v
       - name: Demo browser
         run: |

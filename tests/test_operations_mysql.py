@@ -4,6 +4,7 @@ import io
 import os
 import unittest
 import uuid
+from urllib.error import HTTPError
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ class CivicOperationsTest(unittest.TestCase):
         cls.worker = app.app.test_client()
         cls.foreign = app.app.test_client()
         cls.manager = app.app.test_client()
+        cls.platform = app.app.test_client()
         with app.app.app_context(), app.get_db().cursor() as cur:
             cur.execute("INSERT INTO wards (ward_name,sla_hours) VALUES (%s,48)", (f"Home {cls.key}",))
             cls.home_id = cur.lastrowid
@@ -47,6 +49,7 @@ class CivicOperationsTest(unittest.TestCase):
                 ("Repair", "field_officer", cls.department_id, "+919000000002"),
                 ("Other", "dept_head", cls.foreign_department, "+919000000003"),
                 ("Manager", "super_admin", None, "+919000000004"),
+                ("Platform", "platform_admin", None, "+919000000005"),
             ]:
                 cur.execute(
                     """INSERT INTO staff (full_name,employee_code,password_hash,role,dept_id,ward_id,phone)
@@ -85,7 +88,7 @@ class CivicOperationsTest(unittest.TestCase):
                          json={"name": "Synthetic citizen", "email": email, "password": self.password})
             self.request(client, "POST", "/api/citizen/login-email", json={"email": email, "password": self.password})
         self.request(self.citizen, "PATCH", "/api/citizen/me", json={"home_ward_id": self.home_id})
-        for client, role in [(self.supervisor,"Dispatch"),(self.worker,"Repair"),(self.foreign,"Other"),(self.manager,"Manager")]:
+        for client, role in [(self.supervisor,"Dispatch"),(self.worker,"Repair"),(self.foreign,"Other"),(self.manager,"Manager"),(self.platform,"Platform")]:
             self.staff_login(client, role)
 
         from gemini_service import AnalysisResult
@@ -190,3 +193,63 @@ class CivicOperationsTest(unittest.TestCase):
         self.assertIsNone(unconfirmed["assigned_staff_id"])
         self.request(self.citizen, "GET", "/demo", 404)
         self.request(self.citizen, "POST", "/api/demo/session", 404, json={"role":"worker"})
+
+        self.request(self.platform, "GET", "/api/staff/platform-health")
+        self.request(self.platform, "GET", "/api/staff/issues", 403)
+        self.request(self.worker, "GET", "/api/staff/insights", 403)
+        self.request(self.foreign, "GET", "/api/staff/platform-health", 403)
+        self.request(self.supervisor, "GET", "/api/staff/insights?start=invalid", 400)
+        fresh_id = unresolved["issue_id"]
+        self.request(self.foreign, "POST", f"/api/staff/issues/{fresh_id}/escalate", 404,
+                     json={"revision":1,"reason":"Out of scope"})
+        self.request(self.supervisor, "POST", f"/api/staff/issues/{fresh_id}/escalate",
+                     json={"revision":1,"reason":"Needs urgent location confirmation"})
+        self.request(self.supervisor, "POST", f"/api/staff/issues/{fresh_id}/escalate",
+                     json={"revision":1,"reason":"Second click"})
+        entries = self.supervisor.get("/api/staff/audit").get_json()["entries"]
+        self.assertEqual([event["action"] for event in entries if event["issue_code"] == unresolved["issue_code"]].count("escalated"), 1)
+        self.assertFalse(any(event["issue_code"] == unresolved["issue_code"] for event in self.foreign.get("/api/staff/audit").get_json()["entries"]))
+        self.assertIn("escalated", [event["action"] for event in self.citizen.get("/api/citizen/notifications").get_json()])
+        self.assertFalse(self.other.get("/api/citizen/notifications").get_json())
+        self.request(self.manager,"POST","/api/staff/sla-policies",201,json={
+            "department_id":self.department_id,"category_id":"light","severity":"high",
+            "resolution_hours":24,"warning_hours":6,"escalation_hours":3
+        })
+        self.request(self.citizen,"PATCH","/api/citizen/me",json={"display_name":"Synthetic citizen"})
+        with self.app.app.app_context(), self.app.get_db().cursor() as cur:
+            cur.execute("UPDATE citizens SET phone=%s WHERE email=%s", ("+919000000099", self.email))
+        self.request(self.citizen,"PATCH","/api/citizen/notification-preferences",json={"status_sms":True})
+        with patch.object(self.app, "SMS_NOTIFICATIONS_ENABLED", True):
+            policy_case = self.request(self.citizen, "POST", "/api/issues", 201, json={
+                "title":"Urgent test outage","category_id":"light","severity":"high","ward_id":self.ward_id
+            }).get_json()
+            policy_id = policy_case["issue_id"]
+            with self.app.app.app_context(), self.app.get_db().cursor() as cur:
+                cur.execute("SELECT created_at,sla_due_at,sla_warning_hours,sla_escalation_hours FROM issues WHERE issue_id=%s", (policy_id,))
+                policy = cur.fetchone()
+                self.assertEqual(policy["sla_due_at"] - policy["created_at"], timedelta(hours=24))
+                self.assertEqual((policy["sla_warning_hours"],policy["sla_escalation_hours"]), (6,3))
+                cur.execute("UPDATE issues SET sla_due_at=DATE_SUB(NOW(),INTERVAL 4 HOUR) WHERE issue_id=%s", (policy_id,))
+                first = self.app.operations_management.escalate_due_cases(self.app.transaction,self.app.record_event,self.app.queue_sms,100)
+                self.assertGreaterEqual(first, 1)
+                self.assertEqual(self.app.operations_management.escalate_due_cases(
+                    self.app.transaction,self.app.record_event,self.app.queue_sms,100),0)
+                def rate_limit(*_args):
+                    raise HTTPError("https://example.test",429,"Fixture rate limit",{},None)
+                self.assertEqual(self.app.notification_jobs.dispatch_sms(self.app.transaction,rate_limit,"twilio",100),2)
+                cur.execute("SELECT COUNT(*) AS n FROM sms_log WHERE issue_id=%s AND status='retry' AND attempts=1", (policy_id,))
+                self.assertEqual(cur.fetchone()["n"],2)
+                cur.execute("UPDATE sms_log SET next_attempt_at=NOW() WHERE issue_id=%s", (policy_id,))
+                self.assertEqual(self.app.notification_jobs.dispatch_sms(self.app.transaction,lambda *_args:"fixture-reference","twilio",100),2)
+                cur.execute("SELECT COUNT(*) AS n FROM sms_log WHERE issue_id=%s AND status='sent' AND attempts=2 AND provider_reference='fixture-reference'", (policy_id,))
+                self.assertEqual(cur.fetchone()["n"],2)
+        report = self.supervisor.get("/api/staff/insights?group=ward").get_json()
+        self.assertTrue(any(row["escalated"] >= 1 for row in report["groups"]), report)
+        self.assertFalse(self.foreign.get("/api/staff/insights?group=ward").get_json()["groups"])
+        for group in ("day","category","worker","department"):
+            self.assertTrue(self.request(self.supervisor, "GET", "/api/staff/insights?group="+group).get_json()["groups"])
+        with self.app.app.app_context(), patch.object(self.app,"AI_MAX_PER_HOUR",1), patch.object(self.app,"AI_MAX_PER_CITIZEN_PER_HOUR",1):
+            with self.app.get_db().cursor() as cur:
+                cur.execute("DELETE FROM auth_request_counts")
+            self.assertTrue(self.app.reserve_ai_analysis(991))
+            self.assertFalse(self.app.reserve_ai_analysis(992))

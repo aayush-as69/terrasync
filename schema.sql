@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     FOREIGN KEY (staff_id) REFERENCES staff(staff_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS auth_request_counts (
+    bucket INT UNSIGNED NOT NULL,
+    key_hash BINARY(32) NOT NULL,
+    attempts SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+    PRIMARY KEY (bucket,key_hash)
+);
+
 -- OTP Tables
 -- otp_hash stores an HMAC-SHA256 of the code (keyed with SECRET_KEY), never
 -- the raw digits, so a DB dump alone can't be used to log in. attempts +
@@ -163,6 +170,11 @@ CREATE TABLE IF NOT EXISTS issues (
     department_id INT NULL,
     sla_due_at DATETIME NULL,
     revision INT NOT NULL DEFAULT 1,
+    sla_warning_hours SMALLINT UNSIGNED NOT NULL DEFAULT 4,
+    sla_escalation_hours SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    escalation_level TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    INDEX idx_issue_escalation (escalation_level, sla_due_at, issue_id),
+    INDEX idx_issue_created (created_at, issue_id),
     submission_key VARCHAR(64) NULL,
     triage JSON NULL,
     UNIQUE KEY uq_issue_submission (citizen_id, submission_key),
@@ -219,8 +231,28 @@ CREATE TABLE IF NOT EXISTS sms_log (
     status VARCHAR(20) NOT NULL DEFAULT 'queued',   -- queued | sent | failed | skipped
     error VARCHAR(500) NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    next_attempt_at DATETIME NULL,
+    attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    provider_reference VARCHAR(100) NULL,
+    attempted_at DATETIME NULL,
+    INDEX idx_sms_dispatch (status, next_attempt_at, log_id),
     INDEX idx_sms_issue (issue_id),
     FOREIGN KEY (issue_id) REFERENCES issues(issue_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS sla_policies (
+    policy_id INT AUTO_INCREMENT PRIMARY KEY,
+    category_id VARCHAR(50) NULL,
+    department_id INT NULL,
+    severity VARCHAR(20) NULL,
+    resolution_hours SMALLINT UNSIGNED NOT NULL,
+    warning_hours SMALLINT UNSIGNED NOT NULL,
+    escalation_hours SMALLINT UNSIGNED NOT NULL,
+    created_by BIGINT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (category_id) REFERENCES issue_categories(category_id) ON DELETE CASCADE,
+    FOREIGN KEY (department_id) REFERENCES departments(dept_id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by) REFERENCES staff(staff_id) ON DELETE SET NULL
 );
 
 -- Helper view: the most recent time each issue entered 'Resolved' (or
