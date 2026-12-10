@@ -26,6 +26,7 @@ Design rules
 """
 
 import json
+import math
 import logging
 import os
 import time
@@ -154,7 +155,8 @@ def build_schema(category_ids, department_names, candidate_codes):
 
 def _clamp01(v):
     try:
-        return max(0.0, min(1.0, float(v)))
+        value = float(v)
+        return max(0.0, min(1.0, value)) if math.isfinite(value) and not isinstance(v, bool) else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -170,14 +172,16 @@ def validate(raw, category_ids, department_names, candidate_codes):
     because a schema was requested."""
     if not isinstance(raw, dict):
         raise ValueError("response is not a JSON object")
+    if type(raw.get("is_civic_issue")) is not bool:
+        raise ValueError("is_civic_issue must be a boolean")
     category = raw.get("category")
     department = raw.get("department")
     severity = raw.get("severity")
-    if category not in category_ids:
+    if not isinstance(category, str) or category not in category_ids:
         raise ValueError(f"unknown category {category!r}")
-    if department not in department_names:
+    if not isinstance(department, str) or department not in department_names:
         raise ValueError(f"unknown department {department!r}")
-    if severity not in SEVERITIES:
+    if not isinstance(severity, str) or severity not in SEVERITIES:
         raise ValueError(f"unknown severity {severity!r}")
 
     summary = _clean_text(raw.get("summary"), 400)
@@ -185,10 +189,10 @@ def validate(raw, category_ids, department_names, candidate_codes):
         raise ValueError("empty summary")
 
     dup = raw.get("duplicate_of")
-    dup = dup if dup in candidate_codes else None
+    dup = dup if isinstance(dup, str) and dup in candidate_codes else None
 
     return {
-        "is_civic_issue": bool(raw.get("is_civic_issue", True)),
+        "is_civic_issue": raw["is_civic_issue"],
         "category_id": category,
         "severity": severity,
         "title": _clean_text(raw.get("title"), 120),

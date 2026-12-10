@@ -159,6 +159,15 @@ CREATE TABLE IF NOT EXISTS issues (
     ai_needs_review BOOLEAN NOT NULL DEFAULT FALSE,  -- low confidence / non-civic / AI unavailable: a human should check
     ai_duplicate_confidence DECIMAL(3,2) NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    ward_source VARCHAR(20) NOT NULL DEFAULT 'legacy_home',
+    department_id INT NULL,
+    sla_due_at DATETIME NULL,
+    revision INT NOT NULL DEFAULT 1,
+    submission_key VARCHAR(64) NULL,
+    triage JSON NULL,
+    UNIQUE KEY uq_issue_submission (citizen_id, submission_key),
+    INDEX idx_issue_department (department_id, status),
+    CONSTRAINT fk_issue_department FOREIGN KEY (department_id) REFERENCES departments(dept_id) ON DELETE SET NULL,
     INDEX idx_issues_ai_guard (citizen_id, ai_status, ai_processed_at),
     FOREIGN KEY (citizen_id) REFERENCES citizens(citizen_id),
     FOREIGN KEY (assigned_staff_id) REFERENCES staff(staff_id) ON DELETE SET NULL,
@@ -172,7 +181,31 @@ CREATE TABLE IF NOT EXISTS issue_status_history (
     issue_id BIGINT NOT NULL,
     status VARCHAR(50) NOT NULL,
     changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    action VARCHAR(24) NOT NULL DEFAULT 'status',
+    actor_type VARCHAR(12) NULL,
+    actor_id BIGINT NULL,
+    reason VARCHAR(500) NULL,
+    INDEX idx_issue_timeline (issue_id, changed_at, id),
     FOREIGN KEY (issue_id) REFERENCES issues(issue_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS issue_evidence (
+    evidence_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    issue_id BIGINT NOT NULL,
+    staff_id BIGINT NULL,
+    kind VARCHAR(12) NOT NULL,
+    storage_key VARCHAR(500) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (issue_id) REFERENCES issues(issue_id) ON DELETE CASCADE,
+    FOREIGN KEY (staff_id) REFERENCES staff(staff_id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS issue_followers (
+    issue_id BIGINT NOT NULL,
+    citizen_id BIGINT NOT NULL,
+    PRIMARY KEY (issue_id, citizen_id),
+    FOREIGN KEY (issue_id) REFERENCES issues(issue_id) ON DELETE CASCADE,
+    FOREIGN KEY (citizen_id) REFERENCES citizens(citizen_id) ON DELETE CASCADE
 );
 
 -- SMS notifications sent (or skipped) to citizens about their complaints.
@@ -194,7 +227,10 @@ CREATE TABLE IF NOT EXISTS sms_log (
 -- 'Verified', for rows with no Resolved history), taken
 -- from issue_status_history (there is no issues.updated_at column).
 CREATE OR REPLACE VIEW v_issue_resolved_at AS
-SELECT issue_id, MAX(changed_at) AS resolved_at
+SELECT issue_id, COALESCE(
+    MAX(CASE WHEN status='Resolved' THEN changed_at END),
+    MAX(CASE WHEN status='Verified' THEN changed_at END)
+) AS resolved_at
 FROM issue_status_history
 WHERE status IN ('Resolved', 'Verified')
 GROUP BY issue_id;

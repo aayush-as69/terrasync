@@ -381,12 +381,13 @@ def seed_issues(cur, count, citizen_ids, staff_ids, ward_by_name, dept_by_name):
             """INSERT INTO issues
                (issue_code, title, description, category_id, ward_id, severity,
                 status, assigned_staff_id, citizen_id, latitude, longitude,
-                location_text, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                location_text, created_at, department_id, ward_source, sla_due_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'simulated',
+                       DATE_ADD(%s,INTERVAL (SELECT sla_hours FROM wards WHERE ward_id=%s) HOUR))""",
             (
                 issue_code, title, description, cat_id, ward_id, severity,
                 status, assigned_staff_id, citizen_id, lat, lng,
-                random.choice(LOCATIONS), created_at,
+                random.choice(LOCATIONS), created_at, dept_id, created_at, ward_id,
             ),
         )
         issue_id = cur.lastrowid
@@ -410,7 +411,7 @@ def reset_tables(cur):
     # code may depend on stable ids across runs.
     cur.execute("SET FOREIGN_KEY_CHECKS = 0")
     for table in [
-        "sms_log", "issue_status_history", "issues",
+        "sms_log", "issue_evidence", "issue_followers", "issue_status_history", "issues",
         "citizen_notification_prefs", "citizens",
         "staff_otp_codes", "citizen_otp_codes", "sessions",
         "staff",

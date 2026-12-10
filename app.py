@@ -17,12 +17,13 @@ Run:
 """
 
 import os
+import posixpath
 import math
 import re
 import uuid
 import json
 import logging
-import random
+import secrets
 import string
 import hmac
 import hashlib
@@ -31,14 +32,20 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
+import click
 import bcrypt
 import pymysql
 import pymysql.cursors
 from dotenv import load_dotenv
-from flask import Flask, request, jsonify, g, send_from_directory
+from flask import Flask, request, jsonify, g, send_from_directory, abort
+
+import evidence
+import locations
 
 load_dotenv()
 
@@ -64,13 +71,15 @@ if not SECRET_KEY:
             "environment before running outside of development "
             "(FLASK_DEBUG=1 / FLASK_ENV=development)."
         )
-elif SECRET_KEY == _DEFAULT_DEV_SECRET and not DEV_MODE:
+elif SECRET_KEY in (_DEFAULT_DEV_SECRET, "change-me-to-a-long-random-string") and not DEV_MODE:
     raise RuntimeError(
         "SECRET_KEY is still set to the placeholder dev value. Set a real, "
         "random SECRET_KEY before running outside of development."
     )
 
-app = Flask(__name__, static_folder="public", static_url_path="")
+app = Flask(__name__, static_folder=None)
+app.static_folder = "public"
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 app.secret_key = SECRET_KEY
 
 DB_CONFIG = dict(
@@ -83,8 +92,12 @@ DB_CONFIG = dict(
     autocommit=True,
 )
 
-CITIZEN_COOKIE = "terrasync_session"
-STAFF_COOKIE = "terrasync_admin_session"
+DEMO_MODE = os.getenv("TERRASYNC_DEMO", "false").lower() == "true"
+if DEMO_MODE and (not re.fullmatch(r"terrasync_demo(?:_[a-z0-9]+)?", DB_CONFIG["database"]) or os.getenv("S3_BUCKET")):
+    raise RuntimeError("Demo requires a dedicated terrasync_demo database and private local evidence storage.")
+
+CITIZEN_COOKIE = "terrasync_demo_citizen" if DEMO_MODE else "terrasync_session"
+STAFF_COOKIE = "terrasync_demo_staff" if DEMO_MODE else "terrasync_admin_session"
 CITIZEN_SESSION_DAYS = 30
 STAFF_SESSION_HOURS = 12
 OTP_TTL_MINUTES = 5
@@ -93,21 +106,6 @@ OTP_MAX_ATTEMPTS = 5                # wrong codes allowed against one outstandin
 OTP_MAX_SENDS_PER_WINDOW = 5        # sends per phone/staff within OTP_RATE_WINDOW_MINUTES
 OTP_MAX_SENDS_PER_IP_WINDOW = 10    # sends per IP within OTP_RATE_WINDOW_MINUTES
 OTP_RATE_WINDOW_MINUTES = 15
-
-# Issue photo uploads. Local development writes to public/uploads/issues;
-# Vercel uses an external S3-compatible object store because function filesystems
-# are read-only/ephemeral. Never rely on local disk for production uploads.
-ALLOWED_PHOTO_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
-MAX_PHOTO_BYTES = 4 * 1024 * 1024  # 4 MB; leave room for Vercel multipart overhead
-UPLOAD_SUBDIR = "uploads/issues"
-UPLOAD_DIR = os.path.join(app.static_folder, "uploads", "issues")
-IS_VERCEL = os.environ.get("VERCEL", "").lower() == "1"
-S3_BUCKET = os.environ.get("S3_BUCKET", "").strip()
-S3_REGION = os.environ.get("S3_REGION", "auto").strip()
-S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "").strip() or None
-S3_ACCESS_KEY_ID = os.environ.get("S3_ACCESS_KEY_ID", "").strip()
-S3_SECRET_ACCESS_KEY = os.environ.get("S3_SECRET_ACCESS_KEY", "").strip()
-S3_PUBLIC_BASE_URL = os.environ.get("S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
 
 # Secure cookies require HTTPS. Default to "secure" everywhere except when
 # we can tell we're in local dev (FLASK_DEBUG=1 / FLASK_ENV=development),
@@ -125,7 +123,7 @@ else:
 # GEMINI_TIMEOUT_SECONDS. The key is server-side only and never reaches the browser.
 GEMINI_ENABLED = os.environ.get("GEMINI_ENABLED", "true").lower() == "true"
 # Auto-assign only confident, non-duplicate AI tickets; everything else goes to a human.
-AI_AUTO_ASSIGN = os.environ.get("AI_AUTO_ASSIGN", "true").lower() == "true"
+AI_AUTO_ASSIGN = not DEMO_MODE and os.environ.get("AI_AUTO_ASSIGN", "true").lower() == "true"
 # Cost guard: max Gemini-analysed reports per citizen per hour (extra reports are still filed).
 AI_MAX_PER_CITIZEN_PER_HOUR = int(os.environ.get("AI_MAX_PER_CITIZEN_PER_HOUR", 10))
 # Duplicate check: only open issues within this radius count as candidates.
@@ -134,8 +132,8 @@ DUPLICATE_RADIUS_METERS = int(os.environ.get("DUPLICATE_RADIUS_METERS", 300))
 # SMS. SMS_PROVIDER = "console" (prints to the server log; default in dev) or
 # "twilio" (REST API over HTTPS, no SDK needed). Used for OTPs and for
 # complaint-tracking notifications.
-SMS_PROVIDER = os.environ.get("SMS_PROVIDER", "console" if DEV_MODE else "").strip().lower()
-SMS_NOTIFICATIONS_ENABLED = os.environ.get("SMS_NOTIFICATIONS_ENABLED", "true").lower() == "true"
+SMS_PROVIDER = "console" if DEMO_MODE else os.environ.get("SMS_PROVIDER", "console" if DEV_MODE else "").strip().lower()
+SMS_NOTIFICATIONS_ENABLED = not DEMO_MODE and os.environ.get("SMS_NOTIFICATIONS_ENABLED", "true").lower() == "true"
 TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
 TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
 TWILIO_FROM = os.environ.get("TWILIO_FROM", "").strip()  # sender number, or leave blank and use the service SID
@@ -143,7 +141,6 @@ TWILIO_MESSAGING_SERVICE_SID = os.environ.get("TWILIO_MESSAGING_SERVICE_SID", ""
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("terrasync")
-_gemini_client = None
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +169,7 @@ def close_db(exception=None):
 # Helpers
 # ---------------------------------------------------------------------------
 def gen_otp(length=6):
-    return "".join(random.choices(string.digits, k=length))
+    return "".join(secrets.choice(string.digits) for _ in range(length))
 
 
 def hash_otp(otp):
@@ -264,12 +261,12 @@ def build_sms_text(event, code, category, severity, detail):
 
 def _deliver_sms_async(log_id, phone, message):
     def run():
-        status, err = "sent", None
+        status, err = ("simulated" if SMS_PROVIDER == "console" else "sent"), None
         try:
             send_sms(phone, message)
-        except Exception as e:  # never let a provider problem escape the thread
-            status, err = "failed", str(e)[:500]
-            logger.warning("SMS to %s failed: %s", phone, err)
+        except Exception as error:  # never let a provider problem escape the thread
+            status, err = "failed", type(error).__name__
+            logger.warning("SMS request failed for log %s", log_id)
         try:
             conn = pymysql.connect(**DB_CONFIG)
             try:
@@ -349,81 +346,6 @@ def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-class PhotoUploadError(ValueError):
-    """Raised for any invalid-upload case; message is safe to show the user."""
-
-
-def save_issue_photo(file_storage):
-    """Validate and persist an uploaded issue photo.
-
-    Returns the URL to store in issues.photo_url (e.g.
-    "/uploads/issues/<uuid>.jpg"), or None if no file was actually
-    provided (an empty <input type=file> still shows up in request.files
-    with an empty filename, which isn't an error — it just means "no
-    photo attached").
-    """
-    if not file_storage or not file_storage.filename:
-        return None
-
-    if "." not in file_storage.filename:
-        raise PhotoUploadError("Photo must be a JPG, PNG, or WEBP file")
-    ext = file_storage.filename.rsplit(".", 1)[1].lower()
-    if ext not in ALLOWED_PHOTO_EXTENSIONS:
-        raise PhotoUploadError("Photo must be a JPG, PNG, or WEBP file")
-
-    # Size check without trusting Content-Length: seek to the end of the
-    # stream Werkzeug already buffered, measure, then rewind before saving.
-    file_storage.stream.seek(0, os.SEEK_END)
-    size = file_storage.stream.tell()
-    file_storage.stream.seek(0)
-    if size > MAX_PHOTO_BYTES:
-        raise PhotoUploadError("Photo must be under 5MB")
-    if size == 0:
-        raise PhotoUploadError("Uploaded photo is empty")
-
-    # Random filename — never trust the client's original filename for a path.
-    filename = f"{uuid.uuid4().hex}.{ext}"
-
-    if IS_VERCEL:
-        if not all((S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_PUBLIC_BASE_URL)):
-            raise PhotoUploadError(
-                "Photo storage is not configured. Set S3_BUCKET, S3_ACCESS_KEY_ID, "
-                "S3_SECRET_ACCESS_KEY and S3_PUBLIC_BASE_URL in Vercel project settings."
-            )
-        try:
-            import boto3
-            client = boto3.client(
-                "s3",
-                region_name=S3_REGION,
-                endpoint_url=S3_ENDPOINT_URL,
-                aws_access_key_id=S3_ACCESS_KEY_ID,
-                aws_secret_access_key=S3_SECRET_ACCESS_KEY,
-            )
-            key = f"{UPLOAD_SUBDIR}/{filename}"
-            content_type = {
-                "jpg": "image/jpeg", "jpeg": "image/jpeg",
-                "png": "image/png", "webp": "image/webp",
-            }[ext]
-            file_storage.stream.seek(0)
-            client.put_object(
-                Bucket=S3_BUCKET,
-                Key=key,
-                Body=file_storage.stream.read(),
-                ContentType=content_type,
-            )
-            return f"{S3_PUBLIC_BASE_URL}/{key}"
-        except PhotoUploadError:
-            raise
-        except Exception as exc:
-            logger.exception("Could not store issue photo in object storage")
-            raise PhotoUploadError("Photo storage is temporarily unavailable. Please try again.") from exc
-
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
-    file_storage.stream.seek(0)
-    file_storage.save(os.path.join(UPLOAD_DIR, filename))
-    return f"/{UPLOAD_SUBDIR}/{filename}"
-
-
 def set_session_cookie(resp, name, session_id, expires, samesite):
     resp.set_cookie(
         name,
@@ -470,7 +392,7 @@ def local_triage_fallback(title, description, selected_category, selected_severi
     }
 
 
-def get_ai_context(cur, ward_id):
+def get_ai_context(cur, ward_id, category=None):
     cur.execute("SELECT category_id, category_name FROM issue_categories ORDER BY category_id")
     categories = [(r["category_id"], r["category_name"]) for r in cur.fetchall()]
     cur.execute("SELECT dept_name FROM departments ORDER BY dept_name")
@@ -480,8 +402,9 @@ def get_ai_context(cur, ward_id):
                   latitude, longitude
            FROM issues
            WHERE ward_id = %s AND status NOT IN ('Resolved', 'Verified')
-           ORDER BY created_at DESC LIMIT 20""",
-        (ward_id,),
+             AND created_at >= NOW() - INTERVAL 30 DAY AND (%s IS NULL OR category_id = %s)
+           ORDER BY created_at DESC LIMIT 100""",
+        (ward_id, category, category),
     )
     similar_issues = cur.fetchall()
     return categories, departments, similar_issues
@@ -557,7 +480,7 @@ def auto_route_to_department(cur, department, ward_id):
            JOIN departments d ON d.dept_id = s.dept_id
            WHERE d.dept_name = %s
              AND s.ward_id = %s
-             AND s.is_active = TRUE
+             AND s.is_active = TRUE AND s.role = 'field_officer' AND s.duty_status IN ('available', 'onsite')
            ORDER BY CASE s.duty_status WHEN 'available' THEN 0 WHEN 'onsite' THEN 1 ELSE 2 END,
                     s.staff_id
            LIMIT 1""",
@@ -611,14 +534,14 @@ def require_staff(roles=None):
                 cur.execute(
                     """SELECT s.staff_id, s.full_name, s.role, s.dept_id, s.ward_id, s.employee_code
                        FROM sessions ses JOIN staff s ON s.staff_id = ses.staff_id
-                       WHERE ses.session_id = %s AND ses.actor_type = 'staff' AND ses.expires_at > NOW()""",
+                       WHERE ses.session_id = %s AND ses.actor_type = 'staff' AND ses.expires_at > NOW() AND s.is_active = TRUE""",
                     (session_id,),
                 )
                 staff = cur.fetchone()
 
             if not staff:
                 return jsonify({"error": "Session expired"}), 401
-            if roles and staff["role"] not in roles:
+            if staff["role"] not in (roles or ("super_admin", "dept_head", "field_officer")):
                 return jsonify({"error": "Forbidden"}), 403
 
             g.staff = staff
@@ -1031,63 +954,125 @@ def staff_me():
 # Example protected app routes — shows how the rest of the app should read
 # the logged-in user instead of trusting anything from the request body
 # ---------------------------------------------------------------------------
+@contextmanager
+def transaction():
+    db = get_db()
+    db.begin()
+    try:
+        with db.cursor() as cur:
+            yield cur
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def record_event(cur, issue_id, status, action, actor_type, actor_id, reason=None):
+    cur.execute(
+        """INSERT INTO issue_status_history (issue_id, status, action, actor_type, actor_id, reason)
+           VALUES (%s, %s, %s, %s, %s, %s)""",
+        (issue_id, status, action, actor_type, actor_id, reason),
+    )
+
+
+def notify_after_commit(issue_id, event, detail=None):
+    with get_db().cursor() as cur:
+        notify_citizen(cur, issue_id, event, detail)
+
+
+def cleanup_upload(key):
+    if key:
+        try:
+            evidence.discard_photo(key)
+        except Exception:
+            logger.exception("Could not remove unused issue evidence")
+
+
+def prior_submission(cur, citizen_id, key):
+    if not key:
+        return None
+    cur.execute(
+        "SELECT issue_id, issue_code, triage FROM issues WHERE citizen_id=%s AND submission_key=%s",
+        (citizen_id, key),
+    )
+    result = cur.fetchone()
+    if result:
+        snapshot = json.loads(result.pop("triage") or "{}")
+        result["ai"] = snapshot.get("display", {})
+        result["replayed"] = True
+    return result
+
+
 @app.post("/api/issues")
 @require_citizen
 def create_issue():
-    # The citizen app submits multipart/form-data when a photo is attached
-    # (needed to send the file), and falls back to a JSON body otherwise.
-    is_multipart = (request.content_type or "").startswith("multipart/form-data")
-    if is_multipart:
-        data = request.form
-        photo_file = request.files.get("photo")
-    else:
-        data = request.get_json(force=True)
-        photo_file = None
+    multipart = request.mimetype == "multipart/form-data"
+    data = request.form if multipart else request.get_json(silent=True)
+    if data is None or not hasattr(data, "get"):
+        return jsonify(error="Supply a report object."), 400
+    upload = request.files.get("photo") if multipart else None
+    fields = ("title", "description", "category_id", "severity", "location_text")
+    if any(data.get(field) is not None and not isinstance(data[field], str) for field in fields):
+        return jsonify(error="Report text fields must contain text."), 400
+    title, description, selected_category, selected_severity, location_text = (
+        (data.get(field) or "").strip() for field in fields
+    )
+    if len(title) > 255 or len(description) > 10000 or len(location_text) > 255:
+        return jsonify(error="The report exceeds its text length limit."), 400
+    selected_severity = selected_severity or "med"
+    citizen_id = g.citizen["citizen_id"]
+    key = request.headers.get("Idempotency-Key") or data.get("submission_key")
+    if key and (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", key)):
+        return jsonify(error="Invalid submission key."), 400
 
-    title = (data.get("title") or "").strip()
-    description = (data.get("description") or "").strip()
-
-    # Keep the validated upload bytes in memory for Gemini. In production the
-    # durable copy is stored in object storage, not the read-only Vercel filesystem.
-    photo_bytes = None
-    if photo_file and photo_file.filename:
-        photo_file.stream.seek(0)
-        photo_bytes = photo_file.stream.read(MAX_PHOTO_BYTES + 1)
-        photo_file.stream.seek(0)
-
-    try:
-        photo_url = save_issue_photo(photo_file)
-    except PhotoUploadError as e:
-        return jsonify({"error": str(e)}), 503 if IS_VERCEL and "storage" in str(e).lower() else 400
-
-    # A photo alone is enough: Gemini writes the title and description from
-    # it. Without a photo the citizen must still describe the problem.
-    if not photo_url and not (title or description):
-        return jsonify({"error": "Attach a photo or describe the problem"}), 400
-
-    db = get_db()
-    with db.cursor() as cur:
-        categories, departments, similar_issues = get_ai_context(cur, g.citizen["home_ward_id"])
-        over_limit = ai_over_hourly_limit(cur, g.citizen["citizen_id"])
-        cur.execute("SELECT ward_name FROM wards WHERE ward_id = %s", (g.citizen["home_ward_id"],))
-        ward_row = cur.fetchone()
-
-    selected_category = (data.get("category_id") or "").strip()
-    selected_severity = (data.get("severity") or "med").strip()
     latitude = parse_coord(data.get("latitude"), -90, 90)
     longitude = parse_coord(data.get("longitude"), -180, 180)
     if latitude is None or longitude is None:
         latitude = longitude = None
-    location_text = (data.get("location_text") or "").strip()
+
+    with get_db().cursor() as cur:
+        if existing := prior_submission(cur, citizen_id, key):
+            return jsonify(existing)
+        ward_id = data.get("ward_id")
+        if ward_id not in (None, "") and not re.fullmatch(r"[0-9]{1,10}", str(ward_id)):
+            return jsonify(error="Choose a valid incident ward."), 400
+        ward_id = int(ward_id) if ward_id not in (None, "") else None
+        try:
+            matches = locations.matching_wards(latitude, longitude)
+        except (OSError, ValueError, KeyError):
+            logger.exception("Could not load incident ward boundaries")
+            matches = set()
+        if matches is not None:
+            if ward_id is not None and matches and ward_id not in matches:
+                return jsonify(error="The pin is outside the selected ward. Check the location."), 400
+            ward_id = next(iter(matches)) if len(matches) == 1 else (ward_id if ward_id in matches else None)
+        ward_row = None
+        if ward_id is not None:
+            cur.execute("SELECT ward_id, ward_name, sla_hours FROM wards WHERE ward_id=%s", (ward_id,))
+            ward_row = cur.fetchone()
+            if not ward_row and matches is None:
+                return jsonify(error="Choose a listed incident ward."), 400
+        ward_id = ward_row["ward_id"] if ward_row else None
+        categories, departments, similar_issues = get_ai_context(cur, ward_id, selected_category or None)
+        over_limit = ai_over_hourly_limit(cur, citizen_id)
+
     category_map = dict(categories)
     candidates = duplicate_candidates(similar_issues, latitude, longitude)
+    if not (title or description or (upload and upload.filename)):
+        return jsonify(error="Attach a photo or describe the problem."), 400
+    try:
+        photo_bytes = evidence.encode_photo(upload) if upload and upload.filename else None
+    except evidence.InvalidEvidence as error:
+        return jsonify(error=str(error)), 400
 
     # --- Gemini advisory analysis -------------------------------------------
     # gemini_service never raises and never touches the DB. Its output is
     # re-validated against our own category/department/candidate lists, then
     # gemini_service.decide() applies the trust policy (confidence threshold,
     # citizen override on low confidence, human-review flag).
-    if not GEMINI_ENABLED:
+    if DEMO_MODE:
+        res = demo_triage(data.get("demo_provider"), title, description, selected_category, category_map, departments)
+    elif not GEMINI_ENABLED:
         res = gemini_service.AnalysisResult(status="skipped", error="GEMINI_ENABLED=false")
     elif over_limit:
         res = gemini_service.AnalysisResult(status="skipped", error="AI hourly limit reached for this account")
@@ -1102,7 +1087,7 @@ def create_issue():
             categories=category_map,
             departments=departments,
             image_bytes=photo_bytes,
-            image_ext=photo_url.rsplit(".", 1)[-1] if photo_url else None,
+            image_ext="jpg" if photo_bytes else None,
             candidates=candidates,
         )
 
@@ -1112,141 +1097,93 @@ def create_issue():
         citizen_category=selected_category,
         citizen_severity=selected_severity,
     )
-    # Local deterministic fallback = last layer: used for anything the AI
-    # didn't (or wasn't trusted to) decide, so a complaint always survives.
-    local = local_triage_fallback(
-        title, description, selected_category, selected_severity, categories, departments
-    )
-    # Photo-only report: fill the blanks from Gemini's ticket. If Gemini is
-    # down, use a plain placeholder so the report is still filed (and the
-    # ticket is already flagged for human review by decide()).
-    if not title:
-        title = (res.title if policy["civic"] and res.title else "") or "Civic issue reported with photo"
-    if not description:
-        description = (
-            res.summary if policy["civic"] and res.summary
-            else "Photo report submitted without a description. Needs staff review."
-        )
-    if not local["summary"]:
-        local["summary"] = description[:240]
-    category_id = policy["category"] or local["category_id"]
-    severity = policy["severity"] or local["severity"]
-    department = res.department if policy["civic"] and res.department in departments else None
-    if not department:
-        department = DEPT_BY_CATEGORY.get(category_id)
-        if department not in departments:
-            department = departments[0] if departments else "Roads"
 
-    done = policy["done"]
-    confident = policy["confident"]
-    needs_review = policy["needs_review"]
-    ai_summary = (res.summary if policy["civic"] and res.summary else local["summary"])[:1000]
-    ai_title = (res.title if confident and res.title else title)[:255]
-    risk = ((res.risk if policy["civic"] else "") or "none")[:64]
-    language = ((res.detected_language if done else "") or "unknown")[:80]
-    confidence = res.confidence if done and res.confidence is not None else 0.0
+    fallback = local_triage_fallback(title, description, selected_category, selected_severity, categories, departments)
+    category_id = policy["category"] or fallback["category_id"]
+    if category_id not in category_map:
+        category_id = None
+    severity = policy["severity"] or fallback["severity"]
+    department = res.department if policy["confident"] and res.department in departments else DEPT_BY_CATEGORY.get(category_id)
+    reason = "Accepted validated recommendation"
+    if not ward_row:
+        reason = "Incident ward needs confirmation"
+    elif res.status != "done":
+        reason = "Provider unavailable" if res.status == "failed" else "AI analysis skipped"
+    elif candidates or res.duplicate_code:
+        reason = "Possible duplicate needs review"
+    elif policy["needs_review"] or department not in departments:
+        reason = "Classification or routing needs review"
+    review = reason != "Accepted validated recommendation"
+    display = {
+        "enabled": gemini_ready(), "status": "ok" if policy["done"] else res.status,
+        "model": res.model if policy["done"] or DEMO_MODE else "fallback",
+        "category": category_id, "severity": severity, "department": department,
+        "summary": (res.summary if policy["civic"] and res.summary else fallback["summary"])[:1000],
+        "title": (res.title if policy["confident"] else title) or "Photo report",
+        "risk": res.risk if policy["civic"] else "",
+        "language": res.detected_language if policy["done"] else None,
+        "confidence": res.confidence if policy["done"] else None,
+        "duplicate_signal": "possible" if candidates or res.duplicate_code else "none",
+        "similar_issue_code": res.duplicate_code or (candidates[0]["code"] if candidates else ""),
+        "needs_review": review, "reason": reason, "routed_to": None,
+    }
+    snapshot = {
+        "submitted": {"title": title, "description": description, "category": selected_category,
+                      "severity": selected_severity},
+        "recommendation": {"category": res.category_id, "severity": res.severity, "department": res.department,
+                           "title": res.title, "summary": res.summary, "status": res.status},
+        "display": display,
+    }
 
-    # Duplicate signal: only a code that really was one of the candidates.
-    dup_code = res.duplicate_code if done else None
-    dup_confidence = res.duplicate_confidence if dup_code else None
-    if dup_code:
-        duplicate_signal = "likely" if (dup_confidence or 0) >= 0.75 else "possible"
-    else:
-        duplicate_signal = "none"
-
-    ai_status = res.status  # done | failed | skipped
-    ai_model = res.model if done else "fallback"
-
-    with db.cursor() as cur:
-        placeholder_code = f"TS-PENDING-{uuid.uuid4().hex[:12]}"
-        # Auto-route only a confident, non-duplicate ticket. Anything else
-        # lands in the department queue (flagged for review) for a human.
-        routed_staff_id = None
-        if AI_AUTO_ASSIGN and confident and not dup_code:
-            routed_staff_id = auto_route_to_department(cur, department, g.citizen["home_ward_id"])
-        cur.execute(
-            """INSERT INTO issues
-               (issue_code, title, description, category_id, ward_id, severity,
-                citizen_id, latitude, longitude, location_text, photo_url,
-                ai_category_id, ai_severity, ai_summary, ai_department, ai_risk,
-                ai_detected_language, ai_duplicate_signal, ai_similar_issue_code,
-                ai_duplicate_reason, ai_confidence, ai_model, ai_processed_at,
-                ai_status, ai_needs_review, ai_duplicate_confidence,
-                assigned_staff_id)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                       %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(),
-                       %s, %s, %s, %s)""",
-            (
-                placeholder_code,
-                ai_title,
-                description,
-                category_id,
-                g.citizen["home_ward_id"],
-                severity,
-                g.citizen["citizen_id"],
-                latitude,
-                longitude,
-                location_text,
-                photo_url,
-                category_id if done else None,
-                severity if done else None,
-                ai_summary,
-                department,
-                risk,
-                language,
-                duplicate_signal,
-                dup_code or "",
-                "",
-                confidence,
-                ai_model,
-                ai_status,
-                needs_review,
-                dup_confidence,
-                routed_staff_id,
-            ),
-        )
-        issue_id = cur.lastrowid
-        issue_code = f"TS-{2500 + issue_id}"
-        cur.execute("UPDATE issues SET issue_code = %s WHERE issue_id = %s", (issue_code, issue_id))
-        cur.execute("INSERT INTO issue_status_history (issue_id, status) VALUES (%s, 'Reported')", (issue_id,))
-
-        routed_name = None
-        routed_dept = None
-        if routed_staff_id:
+    storage_key = None
+    if photo_bytes:
+        try:
+            storage_key = evidence.store_photo(photo_bytes)
+        except Exception:
+            logger.exception("Could not store citizen evidence")
+            return jsonify(error="Photo storage is temporarily unavailable. Try again or submit without a photo."), 503
+    try:
+        with transaction() as cur:
+            cur.execute("SELECT MIN(dept_id) AS id FROM departments WHERE dept_name=%s", (department,))
+            department_id = cur.fetchone()["id"]
+            routed_id = auto_route_to_department(cur, department, ward_id) if AI_AUTO_ASSIGN and not review else None
+            if routed_id:
+                cur.execute("SELECT full_name FROM staff WHERE staff_id=%s", (routed_id,))
+                display["routed_to"] = cur.fetchone()["full_name"]
             cur.execute(
-                """SELECT s.full_name, d.dept_name FROM staff s
-                   LEFT JOIN departments d ON d.dept_id = s.dept_id WHERE s.staff_id = %s""",
-                (routed_staff_id,),
+                """INSERT INTO issues
+                   (issue_code, citizen_id, title, description, category_id, severity, ward_id, ward_source,
+                    latitude, longitude, location_text, photo_url, department_id, assigned_staff_id,
+                    sla_due_at, submission_key, triage, ai_status, ai_model, ai_needs_review,
+                    ai_summary, ai_department, ai_risk, ai_detected_language, ai_category_id,
+                    ai_severity, ai_confidence, ai_duplicate_signal, ai_similar_issue_code, ai_processed_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,DATE_ADD(NOW(), INTERVAL %s HOUR),
+                           %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())""",
+                (f"TS-PENDING-{uuid.uuid4().hex}", citizen_id, display["title"][:255],
+                 description or display["summary"] or "Photo submitted for staff review.", category_id, severity,
+                 ward_id, "confirmed" if ward_row else "unresolved", latitude, longitude, location_text,
+                 storage_key, department_id, routed_id, ward_row["sla_hours"] if ward_row else None,
+                 key, json.dumps(snapshot), res.status, display["model"], review, display["summary"], department,
+                 display["risk"], display["language"], res.category_id if res.category_id in category_map else None,
+                 res.severity, display["confidence"] or 0, display["duplicate_signal"], display["similar_issue_code"]),
             )
-            routed = cur.fetchone()
-            routed_name = routed["full_name"] if routed else None
-            routed_dept = routed["dept_name"] if routed else None
-
-        notify_citizen(cur, issue_id, "received", routed_dept)
-
-    return jsonify({
-        "issue_id": issue_id,
-        "issue_code": issue_code,
-        "ai": {
-            "enabled": gemini_ready(),
-            # "ok" when Gemini produced a validated ticket; the citizen app
-            # only shows the Gemini line for "ok".
-            "status": "ok" if done else ai_status,
-            "model": ai_model,
-            "category": category_id,
-            "severity": severity,
-            "title": ai_title,
-            "summary": ai_summary,
-            "department": department,
-            "risk": risk,
-            "language": language,
-            "duplicate_signal": duplicate_signal,
-            "similar_issue_code": dup_code or "",
-            "confidence": confidence,
-            "needs_review": needs_review,
-            "routed_to": routed_name,
-        },
-    }), 201
+            issue_id = cur.lastrowid
+            issue_code = f"TS-{2500 + issue_id}"
+            cur.execute("UPDATE issues SET issue_code=%s WHERE issue_id=%s", (issue_code, issue_id))
+            record_event(cur, issue_id, "Reported", "reported", "citizen", citizen_id, reason)
+            if routed_id:
+                record_event(cur, issue_id, "Reported", "assigned", "system", None, "Validated automatic routing")
+    except pymysql.err.IntegrityError:
+        cleanup_upload(storage_key)
+        with get_db().cursor() as cur:
+            if existing := prior_submission(cur, citizen_id, key):
+                return jsonify(existing)
+        raise
+    except Exception:
+        cleanup_upload(storage_key)
+        raise
+    notify_after_commit(issue_id, "received", department if routed_id else None)
+    return jsonify(issue_id=issue_id, issue_code=issue_code, ai=display), 201
 
 
 @app.get("/api/issues")
@@ -1263,7 +1200,7 @@ def citizen_list_issues():
         cur.execute(
             """SELECT i.issue_id AS id, i.issue_code, i.title, i.description AS desc_text,
                       i.severity AS sev, i.status, i.latitude AS lat, i.longitude AS lng,
-                      i.location_text, i.photo_url, i.created_at,
+                      i.location_text, i.photo_url, i.created_at, i.triage, i.revision, i.ward_source,
                       w.ward_name AS ward, cat.category_id AS cat, cat.category_name AS cat_label,
                       ast.full_name AS officer_name, d.dept_name AS officer_dept,
                       i.ai_summary, i.ai_department, i.ai_risk, i.ai_detected_language,
@@ -1280,7 +1217,7 @@ def citizen_list_issues():
             (g.citizen["citizen_id"],),
         )
         issues = cur.fetchall()
-    return jsonify(issues)
+    return jsonify([json_issue(issue) for issue in issues])
 
 
 @app.get("/api/issues/feed")
@@ -1295,16 +1232,12 @@ def citizen_feed_issues():
     db = get_db()
     with db.cursor() as cur:
         cur.execute(
-            """SELECT i.issue_id AS id, i.issue_code, i.title, i.description AS desc_text,
-                      i.severity AS sev, i.status, i.latitude AS lat, i.longitude AS lng,
-                      i.location_text, i.photo_url, i.created_at, i.citizen_id,
-                      w.ward_name AS ward, cat.category_id AS cat, cat.category_name AS cat_label,
-                      c.display_name AS reporter_name, i.ai_summary, i.ai_department, i.ai_risk,
-                      i.ai_model
+            """SELECT i.issue_id AS id, i.issue_code, cat.category_name AS title,
+                      i.severity AS sev, i.status, i.created_at,
+                      w.ward_name AS ward, cat.category_id AS cat, cat.category_name AS cat_label
                FROM issues i
                LEFT JOIN wards w ON i.ward_id = w.ward_id
                LEFT JOIN issue_categories cat ON i.category_id = cat.category_id
-               LEFT JOIN citizens c ON i.citizen_id = c.citizen_id
                ORDER BY i.created_at DESC
                LIMIT 300""",
         )
@@ -1312,238 +1245,431 @@ def citizen_feed_issues():
     return jsonify(issues)
 
 
-@app.post("/api/issues/<int:issue_id>/verify")
-@require_citizen
-def citizen_verify_issue(issue_id):
-    """
-    The reporting citizen confirms a Resolved fix ("Yes, fixed"), moving the
-    issue to the final 'Verified' status. Only the citizen who filed the
-    issue can do this, and only while it is Resolved.
-    """
-    db = get_db()
-    with db.cursor() as cur:
-        cur.execute("SELECT citizen_id, status FROM issues WHERE issue_id = %s", (issue_id,))
-        issue = cur.fetchone()
-        if not issue:
-            return jsonify({"error": "Issue not found"}), 404
-        if issue["citizen_id"] != g.citizen["citizen_id"]:
-            return jsonify({"error": "You can only verify your own reports"}), 403
-        if issue["status"] == "Verified":
-            return jsonify({"success": True, "status": "Verified"})
-        if issue["status"] != "Resolved":
-            return jsonify({"error": "Only a Resolved issue can be verified"}), 400
-        cur.execute("UPDATE issues SET status = 'Verified' WHERE issue_id = %s", (issue_id,))
-        cur.execute("INSERT INTO issue_status_history (issue_id, status) VALUES (%s, 'Verified')", (issue_id,))
-    return jsonify({"success": True, "status": "Verified"})
+CLOSED_STATUSES = ("Resolved", "Verified")
+WORK_TRANSITIONS = {
+    "Reported": ("Acknowledged",),
+    "Acknowledged": ("InProgress",),
+    "InProgress": ("Blocked", "Resolved"),
+    "Blocked": ("InProgress",),
+    "Reopened": ("Acknowledged", "InProgress"),
+}
+
+
+def staff_scope(staff, alias="i"):
+    if staff["role"] == "super_admin":
+        return "1=1", ()
+    if staff["role"] == "dept_head" and staff["dept_id"] is not None:
+        return f"{alias}.department_id = %s", (staff["dept_id"],)
+    if staff["role"] == "field_officer":
+        return f"{alias}.assigned_staff_id = %s", (staff["staff_id"],)
+    return "1=0", ()
+
+
+def allowed_actions(issue):
+    if not issue["assigned_staff_id"]:
+        return []
+    return list(WORK_TRANSITIONS.get(issue["status"], ()))
+
+
+def json_issue(issue):
+    if "triage" in issue:
+        issue["triage"] = json.loads(issue["triage"]) if issue["triage"] else None
+    if issue.get("photo_url"):
+        issue["photo_url"] = f'/api/issues/{issue["id"]}/photo'
+    for field in ("sla_due_at", "created_at", "resolved_at"):
+        if issue.get(field):
+            issue[field] = issue[field].isoformat(timespec="seconds") + "Z"
+    return issue
+
+
+# Keep the deadline and resolution comparison identical across staff views.
+SLA_STATE = """CASE
+    WHEN i.sla_due_at IS NULL THEN 'unknown'
+    WHEN i.status IN ('Resolved', 'Verified') THEN
+        CASE WHEN r.resolved_at IS NULL THEN 'unknown'
+             WHEN r.resolved_at <= i.sla_due_at THEN 'met' ELSE 'breached' END
+    WHEN NOW() > i.sla_due_at THEN 'overdue'
+    WHEN DATE_ADD(NOW(), INTERVAL 4 HOUR) >= i.sla_due_at THEN 'duesoon'
+    ELSE 'ontrack' END"""
+
+
+def read_issue(cur, issue_id, lock=False):
+    cur.execute("SELECT * FROM issues WHERE issue_id=%s" + (" FOR UPDATE" if lock else ""), (issue_id,))
+    return cur.fetchone()
+
+
+def can_read_issue(cur, issue):
+    citizen_token = request.cookies.get(CITIZEN_COOKIE)
+    if citizen_token:
+        cur.execute(
+            """SELECT 1 FROM sessions WHERE session_id=%s AND actor_type='citizen'
+               AND expires_at > NOW() AND citizen_id=%s""",
+            (citizen_token, issue["citizen_id"]),
+        )
+        if cur.fetchone():
+            return True
+    staff_token = request.cookies.get(STAFF_COOKIE)
+    if not staff_token:
+        return False
+    cur.execute(
+        """SELECT s.staff_id, s.role, s.dept_id FROM sessions ses
+           JOIN staff s ON s.staff_id=ses.staff_id
+           WHERE ses.session_id=%s AND ses.actor_type='staff' AND ses.expires_at>NOW() AND s.is_active""",
+        (staff_token,),
+    )
+    staff = cur.fetchone()
+    return bool(staff and (
+        staff["role"] == "super_admin"
+        or (staff["role"] == "dept_head" and staff["dept_id"] is not None and staff["dept_id"] == issue["department_id"])
+        or (staff["role"] == "field_officer" and staff["staff_id"] == issue["assigned_staff_id"])
+    ))
+
+
+def visible_issue(cur, issue_id):
+    issue = read_issue(cur, issue_id)
+    if not issue or not can_read_issue(cur, issue):
+        abort(404)
+    return issue
 
 
 @app.get("/api/issues/<int:issue_id>/history")
 def issue_history(issue_id):
-    """
-    Status-history timeline for one issue. Available to:
-      - the citizen who filed it (via the citizen session cookie), or
-      - any authenticated staff member (via the staff session cookie).
-    Neither require_citizen nor require_staff fits alone since either
-    session type is acceptable here, so both cookies are checked manually
-    and the issue's owner is looked up to authorize the citizen case.
-    """
-    db = get_db()
-
-    citizen_session_id = request.cookies.get(CITIZEN_COOKIE)
-    staff_session_id = request.cookies.get(STAFF_COOKIE)
-    authorized = False
-
-    with db.cursor() as cur:
-        cur.execute("SELECT issue_id, citizen_id FROM issues WHERE issue_id = %s", (issue_id,))
-        issue = cur.fetchone()
-        if not issue:
-            return jsonify({"error": "Issue not found"}), 404
-
-        if citizen_session_id:
-            cur.execute(
-                """SELECT c.citizen_id FROM sessions s JOIN citizens c ON c.citizen_id = s.citizen_id
-                   WHERE s.session_id = %s AND s.actor_type = 'citizen' AND s.expires_at > NOW()""",
-                (citizen_session_id,),
-            )
-            citizen = cur.fetchone()
-            if citizen and citizen["citizen_id"] == issue["citizen_id"]:
-                authorized = True
-
-        if not authorized and staff_session_id:
-            cur.execute(
-                """SELECT s.staff_id FROM sessions ses JOIN staff s ON s.staff_id = ses.staff_id
-                   WHERE ses.session_id = %s AND ses.actor_type = 'staff' AND ses.expires_at > NOW()""",
-                (staff_session_id,),
-            )
-            if cur.fetchone():
-                authorized = True
-
-        if not authorized:
-            return jsonify({"error": "Not authorized to view this issue"}), 403
-
+    with get_db().cursor() as cur:
+        visible_issue(cur, issue_id)
         cur.execute(
-            """SELECT id, status, changed_at FROM issue_status_history
-               WHERE issue_id = %s ORDER BY changed_at ASC, id ASC""",
+            """SELECT id, status, action, actor_type, reason, changed_at
+               FROM issue_status_history WHERE issue_id=%s ORDER BY changed_at, id""",
             (issue_id,),
         )
-        history = cur.fetchall()
-
-    return jsonify(history)
+        return jsonify([{**row, "changed_at": row["changed_at"].isoformat() + "Z"} for row in cur.fetchall()])
 
 
-@app.get("/api/staff/dashboard-kpis")
-@require_staff()
-def staff_dashboard_kpis():
-    db = get_db()
-    with db.cursor() as cur:
-        # City-wide totals by stage, plus overall SLA performance across
-        # all resolved issues (join wards for each issue's sla_hours).
-        cur.execute("""
-            SELECT
-                COUNT(i.issue_id) AS total_issues,
-                SUM(CASE WHEN i.status = 'Reported' THEN 1 ELSE 0 END) AS reported,
-                SUM(CASE WHEN i.status = 'Acknowledged' THEN 1 ELSE 0 END) AS acknowledged,
-                SUM(CASE WHEN i.status = 'InProgress' THEN 1 ELSE 0 END) AS in_progress,
-                SUM(CASE WHEN i.status IN ('Resolved', 'Verified') THEN 1 ELSE 0 END) AS resolved,
-                SUM(CASE WHEN i.status = 'Verified' THEN 1 ELSE 0 END) AS verified,
-                ROUND(
-                    100 * SUM(CASE WHEN i.status IN ('Resolved', 'Verified') AND r.resolved_at IS NOT NULL
-                                         AND TIMESTAMPDIFF(HOUR, i.created_at, r.resolved_at) <= w.sla_hours
-                                    THEN 1 ELSE 0 END)
-                    / NULLIF(SUM(CASE WHEN i.status IN ('Resolved', 'Verified') THEN 1 ELSE 0 END), 0),
-                1) AS sla_performance_pct
-            FROM issues i
-            LEFT JOIN wards w ON i.ward_id = w.ward_id
-            LEFT JOIN v_issue_resolved_at r ON r.issue_id = i.issue_id
-        """)
-        totals = cur.fetchone()
-
-        cur.execute("SELECT * FROM v_ward_stats")
-        ward_stats = cur.fetchall()
-        cur.execute("SELECT * FROM v_department_stats")
-        dept_stats = cur.fetchall()
-
-    return jsonify({"totals": totals, "wards": ward_stats, "departments": dept_stats})
+@app.get("/api/issues/<int:issue_id>/photo")
+@app.get("/api/issues/<int:issue_id>/evidence/<int:evidence_id>")
+def download_evidence(issue_id, evidence_id=None):
+    with get_db().cursor() as cur:
+        issue = visible_issue(cur, issue_id)
+        key = issue["photo_url"]
+        if evidence_id is not None:
+            cur.execute("SELECT storage_key FROM issue_evidence WHERE issue_id=%s AND evidence_id=%s", (issue_id, evidence_id))
+            row = cur.fetchone()
+            key = row["storage_key"] if row else None
+    if not key:
+        abort(404)
+    try:
+        response = evidence.send_photo(key, Path(app.static_folder) / "uploads" / "issues")
+    except FileNotFoundError:
+        abort(404)
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
-# Valid values for issues.status — mirrors the STAGES array in
-# terrasync-admin-app.html so the API rejects anything the frontend
-# (or a stray client) wouldn't recognize.
-VALID_ISSUE_STATUSES = {"Reported", "Acknowledged", "InProgress", "Resolved", "Verified"}
-# "Verified" is the final stage: the fix has been confirmed (by the citizen
-# who reported it, or by staff). It counts as closed everywhere "Resolved"
-# does, and can only be reached from "Resolved".
-CLOSED_STATUSES = ("Resolved", "Verified")
+@app.get("/api/issues/<int:issue_id>/evidence")
+def list_evidence(issue_id):
+    with get_db().cursor() as cur:
+        visible_issue(cur, issue_id)
+        cur.execute("SELECT evidence_id, kind, created_at FROM issue_evidence WHERE issue_id=%s ORDER BY evidence_id", (issue_id,))
+        return jsonify([
+            {"kind": row["kind"], "created_at": row["created_at"].isoformat() + "Z",
+             "url": f'/api/issues/{issue_id}/evidence/{row["evidence_id"]}'} for row in cur.fetchall()
+        ])
+
+
+def clean_reason(data):
+    reason = data.get("reason", "")
+    return reason.strip() if isinstance(reason, str) and len(reason.strip()) <= 500 else None
+
+
+def stale_response(issue):
+    return jsonify(error="This report changed. Refresh before continuing.", revision=issue["revision"]), 409
+
+
+@app.post("/api/issues/<int:issue_id>/verify")
+@app.post("/api/issues/<int:issue_id>/reopen")
+@require_citizen
+def citizen_decision(issue_id):
+    citizen_id = g.citizen["citizen_id"]
+    reopen = request.path.endswith("/reopen")
+    status = "Reopened" if reopen else "Verified"
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(error="Supply a decision object."), 400
+    reason = clean_reason(data)
+    if reopen and not reason:
+        return jsonify(error="Describe what still needs repair (up to 500 characters)."), 400
+    with transaction() as cur:
+        issue = read_issue(cur, issue_id, lock=True)
+        if not issue or issue["citizen_id"] != citizen_id:
+            abort(404)
+        if issue["status"] == status:
+            return jsonify(success=True, status=status, revision=issue["revision"])
+        if data.get("revision", issue["revision"]) != issue["revision"] or issue["status"] != "Resolved":
+            return stale_response(issue)
+        cur.execute("UPDATE issues SET status=%s, revision=revision+1 WHERE issue_id=%s", (status, issue_id))
+        record_event(cur, issue_id, status, "reopened" if reopen else "verified", "citizen", citizen_id, reason)
+    if reopen:
+        notify_after_commit(issue_id, "status", status)
+    return jsonify(success=True, status=status, revision=issue["revision"] + 1)
 
 
 @app.get("/api/staff/issues")
 @require_staff()
 def staff_get_issues():
-    db = get_db()
-    with db.cursor() as cur:
-        cur.execute("""
+    scope, params = staff_scope(g.staff)
+    with get_db().cursor() as cur:
+        cur.execute(f"""
             SELECT i.issue_id AS id, i.issue_code, i.title, i.description AS desc_text,
                    i.severity AS sev, i.status, i.latitude AS lat, i.longitude AS lng,
-                   i.photo_url, i.created_at, i.assigned_staff_id, c.display_name AS citizen_name,
-                   w.ward_name AS ward, cat.category_id AS cat, cat.category_name AS cat_label,
-                   ast.full_name AS officer_name, i.ai_summary, i.ai_department, i.ai_risk,
-                   i.ai_detected_language, i.ai_duplicate_signal, i.ai_similar_issue_code,
+                   i.photo_url, i.created_at, i.assigned_staff_id, i.department_id, i.revision,
+                   i.ward_source, i.sla_due_at, {SLA_STATE} AS sla_state, i.location_text,
+                   i.triage, w.ward_name AS ward, cat.category_id AS cat, cat.category_name AS cat_label,
+                   ast.full_name AS officer_name, d.dept_name AS department, i.ai_summary, i.ai_department,
+                   i.ai_risk, i.ai_detected_language, i.ai_duplicate_signal, i.ai_similar_issue_code,
                    i.ai_duplicate_reason, i.ai_confidence, i.ai_model, i.ai_needs_review, i.ai_status
             FROM issues i
-            LEFT JOIN citizens c ON i.citizen_id = c.citizen_id
-            LEFT JOIN wards w ON i.ward_id = w.ward_id
-            LEFT JOIN issue_categories cat ON i.category_id = cat.category_id
-            LEFT JOIN staff ast ON i.assigned_staff_id = ast.staff_id
-            ORDER BY i.created_at DESC
-        """)
+            LEFT JOIN wards w ON i.ward_id=w.ward_id
+            LEFT JOIN issue_categories cat ON i.category_id=cat.category_id
+            LEFT JOIN staff ast ON i.assigned_staff_id=ast.staff_id
+            LEFT JOIN departments d ON i.department_id=d.dept_id
+            LEFT JOIN v_issue_resolved_at r ON r.issue_id=i.issue_id
+            WHERE {scope} ORDER BY i.created_at DESC, i.issue_id DESC
+        """, params)
         issues = cur.fetchall()
+    for issue in issues:
+        issue["allowed_statuses"] = allowed_actions(issue)
+        json_issue(issue)
     return jsonify(issues)
+
+
+@app.get("/api/staff/dashboard-kpis")
+@require_staff()
+def staff_dashboard_kpis():
+    scope, params = staff_scope(g.staff)
+    with get_db().cursor() as cur:
+        cur.execute(f"""
+            SELECT COUNT(*) AS total_issues,
+                COUNT(IF(i.status='Reported', 1, NULL)) AS reported,
+                COUNT(IF(i.status='Acknowledged', 1, NULL)) AS acknowledged,
+                COUNT(IF(i.status IN ('InProgress','Blocked','Reopened'), 1, NULL)) AS in_progress,
+                COUNT(IF(i.status IN ('Resolved','Verified'), 1, NULL)) AS resolved,
+                COUNT(IF(i.status='Verified', 1, NULL)) AS verified,
+                COUNT(IF(({SLA_STATE})='overdue', 1, NULL)) AS overdue,
+                ROUND(100 * COUNT(IF(({SLA_STATE})='met', 1, NULL)) /
+                    NULLIF(COUNT(IF(({SLA_STATE}) IN ('met','breached'), 1, NULL)), 0), 1) AS sla_performance_pct
+            FROM issues i LEFT JOIN v_issue_resolved_at r ON r.issue_id=i.issue_id
+            WHERE {scope}
+        """, params)
+        totals = cur.fetchone()
+        cur.execute(f"""SELECT w.ward_name, COUNT(*) AS total_issues FROM issues i
+                        JOIN wards w ON w.ward_id=i.ward_id WHERE {scope} GROUP BY w.ward_id,w.ward_name""", params)
+        wards = cur.fetchall()
+        cur.execute(f"""SELECT d.dept_name, COUNT(*) AS total_issues FROM issues i
+                        JOIN departments d ON d.dept_id=i.department_id WHERE {scope}
+                        GROUP BY d.dept_id,d.dept_name""", params)
+        departments = cur.fetchall()
+    return jsonify(totals=totals, wards=wards, departments=departments)
+
+
+@app.get("/api/staff/config")
+@require_staff()
+def staff_configuration():
+    with get_db().cursor() as cur:
+        cur.execute("SELECT ward_id, ward_name, sla_hours FROM wards ORDER BY ward_name")
+        wards = cur.fetchall()
+        cur.execute("SELECT dept_id, dept_name FROM departments ORDER BY dept_name")
+        departments = cur.fetchall()
+    return jsonify(wards=wards, departments=departments)
+
+
+@app.patch("/api/staff/wards/<int:ward_id>/sla")
+@require_staff(["super_admin"])
+def configure_ward_sla(ward_id):
+    data = request.get_json(silent=True)
+    hours = data.get("hours") if isinstance(data, dict) else None
+    if type(hours) is not int or not 1 <= hours <= 720:
+        return jsonify(error="Enter 1–720 hours."), 400
+    with transaction() as cur:
+        cur.execute("SELECT ward_id FROM wards WHERE ward_id=%s FOR UPDATE", (ward_id,))
+        if not cur.fetchone():
+            abort(404)
+        cur.execute("UPDATE wards SET sla_hours=%s WHERE ward_id=%s", (hours, ward_id))
+    return jsonify(ward_id=ward_id, sla_hours=hours)
 
 
 @app.patch("/api/staff/issues/<int:issue_id>")
 @require_staff()
 def staff_update_issue(issue_id):
-    data = request.get_json(force=True)
-    status = data.get("status")
-    # Distinguish "field omitted" (leave assignment untouched) from
-    # "field explicitly sent as null" (unassign). data.get(...) alone
-    # can't tell these apart since both return None — use key presence
-    # instead so the admin's "Unassigned" option actually clears it.
-    has_assignment_update = "assigned_staff_id" in data
-    assigned_staff_id = data.get("assigned_staff_id")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or type(data.get("revision")) is not int:
+        return jsonify(error="Send the current issue revision."), 400
+    reason = clean_reason(data)
+    if reason is None:
+        return jsonify(error="Notes may contain up to 500 characters."), 400
+    staff = g.staff
+    assignment_requested = "assigned_staff_id" in data
+    ward_requested = "ward_id" in data
+    department_requested = "department_id" in data
+    target = data.get("assigned_staff_id")
+    requested_status = data.get("status")
+    if requested_status is not None and not isinstance(requested_status, str):
+        return jsonify(error="Choose a valid status."), 400
+    if any(value is not None and (type(value) is not int or value < 1)
+           for value in (target, data.get("ward_id"), data.get("department_id"))):
+        return jsonify(error="Select a valid worker, ward, or department."), 400
 
-    if status is not None and status not in VALID_ISSUE_STATUSES:
-        return jsonify({"error": "Invalid status"}), 400
+    events = []
+    with transaction() as cur:
+        issue = read_issue(cur, issue_id, lock=True)
+        scope, params = staff_scope(staff)
+        cur.execute(f"SELECT 1 FROM issues i WHERE i.issue_id=%s AND {scope}", (issue_id, *params))
+        if not issue or not cur.fetchone():
+            abort(404)
+        if data["revision"] != issue["revision"]:
+            return stale_response(issue)
+        if issue["status"] in CLOSED_STATUSES:
+            return jsonify(error="Closed reports can only be updated through citizen verification or reopening."), 409
+        if assignment_requested and staff["role"] == "field_officer":
+            abort(403)
+        if (ward_requested or department_requested) and staff["role"] != "super_admin":
+            abort(403)
+        if (ward_requested or department_requested) and not reason:
+            return jsonify(error="Record why the routing was changed."), 400
 
-    db = get_db()
-    with db.cursor() as cur:
+        ward_id = data["ward_id"] if ward_requested else issue["ward_id"]
+        department_id = data["department_id"] if department_requested else issue["department_id"]
+        assigned_id = target if assignment_requested else issue["assigned_staff_id"]
+        status = requested_status or issue["status"]
+        if ward_requested:
+            cur.execute("SELECT sla_hours FROM wards WHERE ward_id=%s", (ward_id,))
+            ward = cur.fetchone()
+            if not ward:
+                return jsonify(error="Choose a listed incident ward."), 400
+        if department_requested:
+            cur.execute("SELECT dept_id FROM departments WHERE dept_id=%s", (department_id,))
+            if not cur.fetchone():
+                return jsonify(error="Choose a listed department."), 400
+        if assigned_id and (assignment_requested or department_requested or ward_requested):
+            cur.execute("""SELECT full_name FROM staff WHERE staff_id=%s AND dept_id=%s
+                           AND role='field_officer' AND is_active
+                           AND (ward_id IS NULL OR ward_id=%s)""", (assigned_id, department_id, ward_id))
+            if not ward_id or not cur.fetchone():
+                return jsonify(error="Select an eligible field worker for the incident ward and department."), 400
+        if requested_status and status != issue["status"]:
+            if not assigned_id or status not in WORK_TRANSITIONS.get(issue["status"], ()):
+                return jsonify(error="That status is unavailable from the current state."), 409
+            if status == "Blocked" and not reason:
+                return jsonify(error="Explain what is blocking this job."), 400
+            if status == "Resolved":
+                cur.execute(
+                    """SELECT 1 FROM issue_status_history e WHERE e.issue_id=%s AND e.action='evidence'
+                       AND NOT EXISTS (SELECT 1 FROM issue_status_history h WHERE h.issue_id=e.issue_id
+                                       AND h.action='reopened' AND h.id > e.id) LIMIT 1""",
+                    (issue_id,),
+                )
+                if not cur.fetchone():
+                    return jsonify(error="Attach a repair photo before marking the issue resolved."), 400
+            events.append(("status", reason))
+        if assigned_id != issue["assigned_staff_id"]:
+            events.append(("assigned" if assigned_id else "unassigned", reason or "Supervisor dispatch"))
+        if ward_requested or department_requested:
+            events.append(("routing", reason))
+        if not events and reason:
+            events.append(("note", reason))
+        if not events:
+            return jsonify(success=True, revision=issue["revision"])
         cur.execute(
-            """SELECT i.issue_id, i.status, i.assigned_staff_id, ast.dept_id AS assigned_dept_id
-               FROM issues i LEFT JOIN staff ast ON i.assigned_staff_id = ast.staff_id
-               WHERE i.issue_id = %s""",
-            (issue_id,),
+            """UPDATE issues SET status=%s, assigned_staff_id=%s, department_id=%s,
+               ward_id=%s, ward_source=%s, sla_due_at=COALESCE(sla_due_at,DATE_ADD(NOW(),INTERVAL %s HOUR)),
+               revision=revision+1 WHERE issue_id=%s""",
+            (status, assigned_id, department_id, ward_id, "confirmed" if ward_requested else issue["ward_source"],
+             ward["sla_hours"] if ward_requested else None, issue_id),
         )
+        for action, detail in events:
+            record_event(cur, issue_id, status, action, "staff", staff["staff_id"], detail)
+
+    if status != issue["status"]:
+        notify_after_commit(issue_id, "status", status)
+    if assigned_id and assigned_id != issue["assigned_staff_id"]:
+        with get_db().cursor() as cur:
+            cur.execute("SELECT dept_name FROM departments WHERE dept_id=%s", (department_id,))
+            notify_after_commit(issue_id, "assigned", cur.fetchone()["dept_name"])
+    return jsonify(success=True, revision=issue["revision"] + 1)
+
+
+@app.post("/api/staff/issues/<int:issue_id>/evidence")
+@require_staff()
+def upload_repair_evidence(issue_id):
+    upload = request.files.get("photo")
+    if not upload:
+        return jsonify(error="Select a repair photo."), 400
+    key = None
+    try:
+        photo = evidence.encode_photo(upload)
+        with transaction() as cur:
+            issue = read_issue(cur, issue_id, lock=True)
+            if not issue or not can_read_issue(cur, issue):
+                abort(404)
+            staff = g.staff
+            if (staff["role"] != "super_admin" and staff["staff_id"] != issue["assigned_staff_id"]
+                    and (staff["role"] != "dept_head" or staff["dept_id"] != issue["department_id"])):
+                abort(403)
+            if str(issue["revision"]) != request.form.get("revision") or issue["status"] not in ("InProgress", "Blocked"):
+                return stale_response(issue)
+            key = evidence.store_photo(photo)
+            cur.execute("INSERT INTO issue_evidence (issue_id, staff_id, kind, storage_key) VALUES (%s,%s,'repair',%s)",
+                        (issue_id, staff["staff_id"], key))
+            evidence_id = cur.lastrowid
+            cur.execute("UPDATE issues SET revision=revision+1 WHERE issue_id=%s", (issue_id,))
+            record_event(cur, issue_id, issue["status"], "evidence", "staff", staff["staff_id"])
+    except evidence.InvalidEvidence as error:
+        return jsonify(error=str(error)), 400
+    except Exception:
+        cleanup_upload(key)
+        raise
+    return jsonify(url=f"/api/issues/{issue_id}/evidence/{evidence_id}", revision=issue["revision"] + 1), 201
+
+
+@app.post("/api/issues/duplicate-check")
+@require_citizen
+def preview_duplicates():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Supply a location."), 400
+    category = data.get("category_id")
+    ward = data.get("ward_id")
+    lat = parse_coord(data.get("latitude"), -90, 90)
+    lng = parse_coord(data.get("longitude"), -180, 180)
+    if type(ward) is not int or not isinstance(category, str) or lat is None or lng is None:
+        return jsonify([])
+    with get_db().cursor() as cur:
+        _, _, issues = get_ai_context(cur, ward, category)
+    return jsonify([{"issue_code": candidate["code"]} for candidate in duplicate_candidates(issues, lat, lng)])
+
+
+@app.put("/api/issues/follow/<string:issue_code>")
+@require_citizen
+def follow_issue(issue_code):
+    with get_db().cursor() as cur:
+        cur.execute("SELECT issue_id FROM issues WHERE issue_code=%s", (issue_code,))
         issue = cur.fetchone()
         if not issue:
-            return jsonify({"error": "Issue not found"}), 404
+            abort(404)
+        cur.execute("INSERT IGNORE INTO issue_followers (issue_id,citizen_id) VALUES (%s,%s)",
+                    (issue["issue_id"], g.citizen["citizen_id"]))
+    return jsonify(success=True, issue_code=issue_code)
 
-        # Scope what each role is allowed to touch, per the role model in
-        # the README (field_officer / dept_head / super_admin). Without
-        # this, @require_staff() alone let any authenticated staff member
-        # edit or reassign any issue in the city.
-        role = g.staff["role"]
 
-        if role == "field_officer":
-            # Can only update the status of issues assigned to themself,
-            # and can never reassign an issue to someone else — including
-            # unassigning it (assigned_staff_id: null is still a change
-            # away from "assigned to me", so it's covered by the != check).
-            if issue["assigned_staff_id"] != g.staff["staff_id"]:
-                return jsonify({"error": "You can only update issues assigned to you"}), 403
-            if has_assignment_update and assigned_staff_id != g.staff["staff_id"]:
-                return jsonify({"error": "Field officers cannot reassign issues"}), 403
-
-        elif role == "dept_head":
-            # Can act on issues already assigned within their own
-            # department, or unassigned issues (e.g. to claim/assign them).
-            if issue["assigned_staff_id"] is not None and issue["assigned_dept_id"] != g.staff["dept_id"]:
-                return jsonify({"error": "This issue belongs to another department"}), 403
-            # Can only hand it off to an officer inside their own department.
-            # (assigned_staff_id: null just unassigns — nothing to validate.)
-            if has_assignment_update and assigned_staff_id is not None:
-                cur.execute("SELECT dept_id FROM staff WHERE staff_id = %s", (assigned_staff_id,))
-                target = cur.fetchone()
-                if not target or target["dept_id"] != g.staff["dept_id"]:
-                    return jsonify({"error": "Can only assign officers within your department"}), 403
-
-        # super_admin: no additional restriction.
-
-        if status == "Verified" and issue["status"] not in ("Resolved", "Verified"):
-            return jsonify({"error": "Only a Resolved issue can be Verified"}), 400
-
-        if status:
-            cur.execute("UPDATE issues SET status = %s WHERE issue_id = %s", (status, issue_id))
-            cur.execute("INSERT INTO issue_status_history (issue_id, status) VALUES (%s, %s)", (issue_id, status))
-        if has_assignment_update:
-            # assigned_staff_id may legitimately be None here — that's the
-            # "Unassigned" case, and NULL is a valid value for the column.
-            cur.execute("UPDATE issues SET assigned_staff_id = %s WHERE issue_id = %s", (assigned_staff_id, issue_id))
-
-        # Texts to the reporter. Only on real changes, never for a move back
-        # to "Reported", and the reporter's own verification isn't texted back.
-        if status and status != issue["status"] and status != "Reported":
-            notify_citizen(cur, issue_id, "status", status)
-        if has_assignment_update and assigned_staff_id is not None \
-                and assigned_staff_id != issue["assigned_staff_id"]:
-            cur.execute(
-                """SELECT d.dept_name FROM staff s
-                   LEFT JOIN departments d ON d.dept_id = s.dept_id WHERE s.staff_id = %s""",
-                (assigned_staff_id,),
-            )
-            dept_row = cur.fetchone()
-            notify_citizen(cur, issue_id, "assigned", dept_row["dept_name"] if dept_row else None)
-
-    return jsonify({"success": True})
+@app.get("/api/issues/following")
+@require_citizen
+def followed_issues():
+    with get_db().cursor() as cur:
+        cur.execute("""SELECT i.issue_code,i.status,cat.category_name AS category
+                       FROM issue_followers f JOIN issues i ON i.issue_id=f.issue_id
+                       LEFT JOIN issue_categories cat ON cat.category_id=i.category_id
+                       WHERE f.citizen_id=%s ORDER BY i.created_at DESC""", (g.citizen["citizen_id"],))
+        return jsonify(cur.fetchall())
 
 
 @app.get("/api/staff/sms-log")
@@ -1553,10 +1679,11 @@ def staff_sms_log():
     citizens were actually told about each update."""
     db = get_db()
     with db.cursor() as cur:
+        scope, params = staff_scope(g.staff)
         cur.execute(
-            """SELECT l.log_id, i.issue_code, l.event, l.phone, l.message, l.status, l.error, l.created_at
-               FROM sms_log l JOIN issues i ON i.issue_id = l.issue_id
-               ORDER BY l.log_id DESC LIMIT 100"""
+            f"""SELECT l.log_id, i.issue_code, l.event, l.phone, l.message, l.status, l.error, l.created_at
+                FROM sms_log l JOIN issues i ON i.issue_id=l.issue_id
+                WHERE {scope} ORDER BY l.log_id DESC LIMIT 100""", params
         )
         rows = cur.fetchall()
     for r in rows:
@@ -1604,9 +1731,11 @@ def staff_get_officers():
                 WHERE i.status IN ('Resolved', 'Verified') AND i.assigned_staff_id IS NOT NULL
                 GROUP BY i.assigned_staff_id
             ) res ON res.assigned_staff_id = s.staff_id
-            WHERE s.is_active = TRUE
+            WHERE s.is_active = TRUE AND s.role='field_officer'
+              AND (%s='super_admin' OR (%s='dept_head' AND s.dept_id=%s)
+                   OR (%s='field_officer' AND s.staff_id=%s))
             ORDER BY s.full_name
-        """)
+        """, (g.staff["role"], g.staff["role"], g.staff["dept_id"], g.staff["role"], g.staff["staff_id"]))
         officers = cur.fetchall()
     return jsonify(officers)
 
@@ -1614,9 +1743,142 @@ def staff_get_officers():
 # ---------------------------------------------------------------------------
 # Serve the HTML prototypes as static files
 # ---------------------------------------------------------------------------
+@app.errorhandler(413)
+def oversized_request(_error):
+    return jsonify(error="Choose a photo up to 4 MB."), 413
+
+
+@app.before_request
+def restrict_cross_origin_writes():
+    origin = request.headers.get("Origin")
+    if origin and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if origin not in (f"https://{request.host}", f"http://{request.host}"):
+            abort(403)
+
+
+def demo_triage(mode, title, description, category, categories, departments):
+    if mode == "outage":
+        return gemini_service.AnalysisResult(status="failed", model="demo-outage")
+    department = DEPT_BY_CATEGORY.get(category)
+    if category not in categories or department not in departments:
+        return gemini_service.AnalysisResult(status="skipped", model="demo-simulated")
+    return gemini_service.AnalysisResult(
+        status="done", model="demo-simulated", category_id=category, severity="med",
+        title=title or "Synthetic photo report", summary=description[:300] or "Synthetic photo submitted for review.",
+        department=department, confidence=0.9,
+    )
+
+
+@app.get("/api/demo")
+def demo_availability():
+    return jsonify(enabled=DEMO_MODE, url=None if DEMO_MODE else (os.getenv("TERRASYNC_DEMO_URL") or None))
+
+
+@app.get("/demo")
+def demo_page():
+    if not DEMO_MODE:
+        abort(404)
+    return send_from_directory(app.static_folder, "demo.html")
+
+
+@app.post("/api/demo/session")
+def demo_session():
+    if not DEMO_MODE:
+        abort(404)
+    data = request.get_json(silent=True)
+    role = data.get("role") if isinstance(data, dict) else None
+    if role not in ("citizen", "supervisor", "worker"):
+        return jsonify(error="Choose a demo role."), 400
+    expires = utcnow() + timedelta(hours=4)
+    token = str(uuid.uuid4())
+    with transaction() as cur:
+        if role == "citizen":
+            current = request.cookies.get(CITIZEN_COOKIE)
+            cur.execute("SELECT 1 FROM sessions WHERE session_id=%s AND actor_type='citizen' AND expires_at>NOW()", (current,))
+            if cur.fetchone():
+                return jsonify(url="/terrasync-citizen-app.html")
+            cur.execute("""INSERT INTO citizens (display_name, is_verified, home_ward_id)
+                           VALUES ('Demo citizen',TRUE,(SELECT MIN(ward_id) FROM wards WHERE ward_name='Sector 62, Noida'))""")
+            cur.execute("""INSERT INTO sessions (session_id,actor_type,citizen_id,expires_at)
+                           VALUES (%s,'citizen',%s,%s)""", (token, cur.lastrowid, expires))
+        else:
+            code = "DEMO-DISPATCH" if role == "supervisor" else "DEMO-FIELD"
+            cur.execute("SELECT staff_id FROM staff WHERE employee_code=%s AND is_active", (code,))
+            staff = cur.fetchone()
+            if not staff:
+                return jsonify(error="Run the demo seed command first."), 503
+            cur.execute("DELETE FROM sessions WHERE session_id=%s AND actor_type='staff'", (request.cookies.get(STAFF_COOKIE),))
+            cur.execute("INSERT INTO sessions (session_id,actor_type,staff_id,expires_at) VALUES (%s,'staff',%s,%s)",
+                        (token, staff["staff_id"], expires))
+    response = jsonify(url="/terrasync-citizen-app.html" if role == "citizen" else "/terrasync-admin-app.html")
+    set_session_cookie(response, CITIZEN_COOKIE if role == "citizen" else STAFF_COOKIE, token, expires, "Lax")
+    return response
+
+
+@app.cli.command("seed-demo")
+@click.option("--reset", is_flag=True, help="Remove synthetic reports and demo sessions before seeding.")
+def seed_demo(reset):
+    if not DEMO_MODE:
+        raise click.ClickException("This command requires an isolated demo instance.")
+    from seed_data import CATEGORIES, DEPARTMENTS, WARDS
+
+    with transaction() as cur:
+        if reset:
+            cur.execute("DELETE FROM sms_log")
+            cur.execute("DELETE FROM issues")
+            cur.execute("DELETE FROM sessions")
+            cur.execute("DELETE FROM citizens")
+        for name in DEPARTMENTS:
+            cur.execute("INSERT INTO departments (dept_name) SELECT %s WHERE NOT EXISTS (SELECT 1 FROM departments WHERE dept_name=%s)", (name, name))
+        for name, hours in WARDS:
+            cur.execute("INSERT INTO wards (ward_name,sla_hours) SELECT %s,%s WHERE NOT EXISTS (SELECT 1 FROM wards WHERE ward_name=%s)", (name,hours,name))
+        for category, name in CATEGORIES:
+            cur.execute("INSERT IGNORE INTO issue_categories (category_id,category_name) VALUES (%s,%s)", (category,name))
+        cur.execute("SELECT MIN(dept_id) AS id FROM departments WHERE dept_name='Electrical'")
+        department_id = cur.fetchone()["id"]
+        for name, code, role in (("Ira Sharma", "DEMO-DISPATCH", "dept_head"), ("Dev Mehta", "DEMO-FIELD", "field_officer")):
+            cur.execute(
+                """INSERT IGNORE INTO staff (full_name,employee_code,password_hash,role,dept_id)
+                   VALUES (%s,%s,%s,%s,%s)""", (name,code,bcrypt.hashpw(secrets.token_bytes(32), bcrypt.gensalt(4)).decode(),role,department_id),
+            )
+        cur.execute("INSERT IGNORE INTO citizens (email,display_name,is_verified) VALUES ('seed@example.test','Synthetic resident',TRUE)")
+        cur.execute("SELECT citizen_id FROM citizens WHERE email='seed@example.test'")
+        citizen_id = cur.fetchone()["citizen_id"]
+        for code, title, category, ward, latitude, longitude, days in (
+            ("DEMO-101","Streetlight out at the market crossing","light","Alpha 1, Greater Noida",28.4721,77.5060,4),
+            ("DEMO-102","Waste collection missed at the community hall","waste","Sector 62, Noida",28.6210,77.3620,1),
+            ("DEMO-103","Pothole at the service road entrance","road","Pari Chowk, Greater Noida",28.4651,77.5145,2),
+            ("DEMO-104","Street drain blocked at the school gate","drain","Sector 137, Noida",28.5108,77.4046,1),
+            ("DEMO-105","Flickering lamp on the bus stop approach","light","Sector 137, Noida",28.5040,77.4060,1),
+            ("DEMO-106","Pedestrian lamp out by the public square","light","Pari Chowk, Greater Noida",28.4634,77.5131,2),
+        ):
+            cur.execute(
+                """INSERT IGNORE INTO issues (issue_code,title,description,category_id,ward_id,ward_source,
+                   citizen_id,department_id,latitude,longitude,created_at,sla_due_at,ai_needs_review)
+                   SELECT %s,%s,'Synthetic demonstration report.',%s,w.ward_id,'simulated',%s,
+                          (SELECT MIN(dept_id) FROM departments WHERE dept_name=%s),%s,%s,
+                          DATE_SUB(NOW(),INTERVAL %s DAY),DATE_ADD(DATE_SUB(NOW(),INTERVAL %s DAY),INTERVAL w.sla_hours HOUR),TRUE
+                   FROM wards w WHERE ward_name=%s ORDER BY ward_id LIMIT 1""",
+                (code,title,category,citizen_id,DEPT_BY_CATEGORY[category],latitude,longitude,days,days,ward),
+            )
+            if cur.rowcount:
+                record_event(cur, cur.lastrowid, "Reported", "reported", "system", None, "Synthetic demonstration report")
+    click.echo("Demo records ready. Open /demo.")
+
+
 @app.get("/healthz")
 def healthz():
     return jsonify({"status": "ok", "service": "terrasync"}), 200
+
+
+@app.get("/readyz")
+def readyz():
+    try:
+        with get_db().cursor() as cur:
+            cur.execute("SELECT revision FROM issues LIMIT 1")
+    except pymysql.MySQLError:
+        return jsonify(status="unavailable"), 503
+    return jsonify(status="ready")
 
 
 @app.get("/")
@@ -1626,6 +1888,9 @@ def index():
 
 @app.get("/<path:filename>")
 def static_files(filename):
+    filename = posixpath.normpath(filename)
+    if filename.startswith(("uploads/", ".")) or (filename == "demo.html" and not DEMO_MODE):
+        abort(404)
     return send_from_directory(app.static_folder, filename)
 
 
