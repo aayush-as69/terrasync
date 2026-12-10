@@ -5,7 +5,7 @@ This package is arranged with `app.py` and `requirements.txt` at the repository 
 ## 1. Create and configure the database
 
 1. Provision a hosted MySQL 8 database that accepts connections from your Vercel deployment.
-2. Run `schema.sql` against it. If upgrading an existing database, apply any missing migrations in `migrations/` in numeric order through `005`.
+2. Run `schema.sql` against it. If upgrading an existing database, apply any missing migrations in `migrations/` in numeric order through `006`.
 3. Optionally run `python seed_data.py` locally if you want demo data. Do not use seeded demo credentials for real users.
 4. Copy the database host, port, database name, username and password into Vercel Environment Variables. Enable TLS/SSL in your database provider where supported and configure its network access rules.
 
@@ -69,3 +69,5 @@ After deployment, check:
 - Do not treat a successful build or `/healthz` response as proof that the full application works end-to-end.
 
 New uploads must use a private object-storage bucket. The Flask evidence route streams authorized downloads. See [Civic operations](docs/CIVIC_OPERATIONS.md) for legacy photo migration and demo isolation.
+
+Run `flask --app app process-operations` on a separate scheduled worker to process SMS and SLA events.

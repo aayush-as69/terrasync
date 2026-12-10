@@ -5,7 +5,7 @@ const state = {actor:null, wards:[], departments:[], officers:[], issues:[], sel
 const statusLabels = {Reported:'Reported',Acknowledged:'Acknowledged',InProgress:'In progress',Blocked:'Blocked',Reopened:'Reopened',Resolved:'Resolved',Verified:'Verified'};
 const actions = {Acknowledged:'Acknowledge',InProgress:'Start or resume work',Blocked:'Mark blocked',Resolved:'Mark resolved'};
 const sla = {unknown:'No deadline',overdue:'Overdue',duesoon:'Due soon',ontrack:'On track',met:'Met',breached:'Breached'};
-const eventLabels = {reported:'Report received',assigned:'Worker assigned',unassigned:'Worker removed',routing:'Routing updated',note:'Progress note',evidence:'Repair photo added',reopened:'Reopened by citizen',verified:'Verified by citizen'};
+const eventLabels = {reported:'Report received',assigned:'Worker assigned',unassigned:'Worker removed',routing:'Routing updated',note:'Progress note',evidence:'Repair photo added',reopened:'Reopened by citizen',verified:'Verified by citizen',escalated:'Escalated',reassignment_requested:'Reassignment requested'};
 const filters = ['ward','department','status','sla','query'];
 
 function node(tag, content, className){
@@ -50,6 +50,11 @@ function ensureMap(){
   if(state.map || state.actor.role==='field_officer' || typeof L==='undefined') return;
   state.map = L.map('incident-map', {scrollWheelZoom:false}).setView([28.55,77.4],11);
   state.layers = L.layerGroup().addTo(state.map);
+  state.map.on('zoomend',renderQueue);
+  request('/api/staff/ward-boundaries').then(collection=>{
+    if(collection.features.length) L.geoJSON(collection,{interactive:false,style:{weight:1,color:'#83e2c2',fillOpacity:0.06}}).addTo(state.map);
+    state.layers.bringToFront?.();
+  }).catch(()=>{});
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom:19, attribution:'&copy; OpenStreetMap contributors'
   }).on('tileerror',()=>{
@@ -119,10 +124,30 @@ function renderQueue(){
     const mapped = issues.filter(issue=>issue.lat!=null && issue.lng!=null);
     element('map-count').textContent = mapped.length + ' mapped';
     state.layers.clearLayers();
+    const concentration = element('toggle-density').getAttribute('aria-pressed')==='true';
+    const snap = concentration ? 54 : 28;
+    const groups = new Map();
     for(const issue of mapped){
+      const latlng = [Number(issue.lat),Number(issue.lng)];
+      const point = state.map.project(latlng);
+      const cell = issue.id===state.selected && !concentration ? 'selected' : Math.floor(point.x/snap)+':'+Math.floor(point.y/snap);
+      if(!groups.has(cell)) groups.set(cell,[]);
+      groups.get(cell).push({issue,latlng});
+    }
+    for(const group of groups.values()){
+      const [first] = group;
+      const location = first.latlng.map((_,index)=>group.reduce((total,row)=>total+row.latlng[index],0)/group.length);
+      if(concentration || group.length>1){
+        const marker=L.circleMarker(location,{radius:Math.min(25,8+2*group.length),fillOpacity:.5,
+          fillColor:'#5ac6b4',color:'#9bf7de',weight:1});
+        marker.bindTooltip(node('span',group.length+(group.length===1?' report':' reports')))
+          .on('click',()=>state.map.setView(location,Math.min(18,state.map.getZoom()+2))).addTo(state.layers);
+        continue;
+      }
+      const {issue} = first;
       const active = issue.id===state.selected;
       const colour = issue.sla_state==='overdue' ? '#dd655f' : issue.ai_needs_review ? '#daa765' : '#6fcea9';
-      const marker = L.circleMarker([Number(issue.lat),Number(issue.lng)],{radius:active?9:6,fillOpacity:.9,fillColor:colour,color:active?'#fff':colour,weight:active?3:1});
+      const marker = L.circleMarker(location,{radius:active?9:6,fillOpacity:.9,fillColor:colour,color:active?'#fff':colour,weight:active?3:1});
       marker.bindTooltip(node('span',issue.issue_code + ' · ' + issue.title));
       marker.on('click',()=>selectIssue(issue.id,false)).addTo(state.layers);
     }
@@ -169,12 +194,33 @@ function renderActions(issue, detail, draft){
   reason.placeholder = 'Progress, blocker, or dispatch reason';
   reason.value = draft?.reason || '';
   group.append(field('Work note',reason));
+  const localKey = 'terrasync-work-note-'+state.actor.staff_id+'-'+issue.id;
+  const remember = node('input');
+  remember.type='checkbox';
+  try{
+    const stored = sessionStorage.getItem(localKey);
+    if(stored!==null){remember.checked=true;reason.value=draft?.reason ?? stored;}
+  }catch(error){}
+  const saveNote = ()=>{
+    try{
+      if(remember.checked) sessionStorage.setItem(localKey,reason.value);
+      else sessionStorage.removeItem(localKey);
+    }catch(error){}
+  };
+  remember.addEventListener('change',saveNote);
+  reason.addEventListener('input',saveNote);
+  group.append(field('Keep this note in this browser tab',remember));
   const statusMessage = node('p',null,'feedback');
   statusMessage.setAttribute('role','status');
   const controls = node('div',null,'action-buttons');
   const change = (label, payload, style) => button(label,e=>apply(e.currentTarget,issue,
     ()=>request(issueApi(issue),json('PATCH',{revision:issue.revision,reason:reason.value,...payload()})),statusMessage,()=>({reason:reason.value})),style);
 
+  if(roleCanAssign() && !issue.escalation_level){
+    controls.append(button('Escalate', event=>apply(event.currentTarget, issue,
+      ()=>request(issueApi(issue)+'/escalate', json('POST',{revision:issue.revision,reason:reason.value})),
+      statusMessage,()=>({reason:reason.value}))));
+  }
   if(roleCanAssign()){
     const assignee = node('select');
     options(assignee,state.officers.filter(person=>person.dept===issue.department && (!person.ward || person.ward===issue.ward))
@@ -210,6 +256,7 @@ function renderActions(issue, detail, draft){
   }
   for(const status of issue.allowed_statuses || []) controls.append(change(actions[status],()=>({status}),status==='Blocked'?'':'primary'));
   controls.append(change('Save note',()=>({})));
+  if(!roleCanAssign()) controls.append(change('Request reassignment',()=>({request_reassignment:true})));
   group.append(controls,statusMessage);
   detail.append(group);
 }
@@ -221,6 +268,7 @@ async function apply(trigger, issue, run, statusMessage, readDraft){
   const draft = readDraft();
   try{
     await run();
+    try{sessionStorage.removeItem('terrasync-work-note-'+state.actor.staff_id+'-'+issue.id);}catch(error){}
     await reload();
     announce(issue.issue_code + ' updated.');
     element('detail-heading')?.focus();
@@ -246,7 +294,7 @@ async function renderDetail(issue, draft){
   detail.append(title,node('p',issue.issue_code + ' · ' + (statusLabels[issue.status] || issue.status),'muted'),
     node('p',issue.desc_text || ''),node('p',(issue.ward || 'Unconfirmed ward') + (issue.location_text ? ' · ' + issue.location_text : ''),'muted'));
   const facts = node('dl');
-  for(const [label,value] of [['Department',issue.department || 'City review'],['Worker',issue.officer_name || 'Unassigned'],['Deadline',dateText(issue.sla_due_at)],['SLA',sla[issue.sla_state] || 'No deadline']]){
+  for(const [label,value] of [['Department',issue.department || 'City review'],['Worker',issue.officer_name || 'Unassigned'],['Deadline',dateText(issue.sla_due_at)],['SLA',(sla[issue.sla_state] || 'No deadline') + (issue.escalation_level ? ' · Escalated' : '')]]){
     facts.append(node('dt',label),node('dd',value));
   }
   detail.append(facts);
@@ -288,10 +336,13 @@ function selectIssue(id, pan){
   element('detail-heading')?.focus({preventScroll:window.innerWidth>880});
 }
 
+let loadedVersion;
 async function reload(draft){
-  const [configuration,officers,issues,kpis]=await Promise.all(
-    ['config','officers','issues','dashboard-kpis'].map(path=>request('/api/staff/'+path)));
-  Object.assign(state,{wards:configuration.wards,departments:configuration.departments,officers,issues});
+  const [configuration,officers,issues,kpis,version]=await Promise.all(
+    ['config','officers','issues','dashboard-kpis','queue-version'].map(path=>request('/api/staff/'+path)));
+  loadedVersion = JSON.stringify(version);
+  element('queue-status').textContent='Queue connected';
+  Object.assign(state,{wards:configuration.wards,departments:configuration.departments,categories:configuration.categories,officers,issues});
   const wardNames=[...new Set([...state.wards.map(ward=>ward.ward_name),'Unconfirmed'])];
   options(element('filter-ward'),wardNames.map(name=>[name,name]),'All wards');
   options(element('filter-department'),state.departments.map(dep=>[dep.dept_id,dep.dept_name]),'All departments');
@@ -313,6 +364,23 @@ function syncPolicyHours(){
   element('policy-hours').value=state.wards.find(ward=>String(ward.ward_id)===element('policy-ward').value)?.sla_hours || '';
 }
 
+element('toggle-density').addEventListener('click',event=>{
+  const button=event.currentTarget;
+  button.setAttribute('aria-pressed',String(button.getAttribute('aria-pressed')!=='true'));
+  renderQueue();
+});
+function setTheme(light){
+  document.body.classList.toggle('light-theme',light);
+  const toggle=element('toggle-theme');
+  toggle.setAttribute('aria-pressed',String(light));
+  toggle.textContent=light?'Dark theme':'Light theme';
+}
+try{setTheme(localStorage.getItem('terrasync-theme')==='light');}catch(error){}
+element('toggle-theme').addEventListener('click',()=>{
+  const next=!document.body.classList.contains('light-theme');
+  setTheme(next);
+  try{localStorage.setItem('terrasync-theme',next?'light':'dark');}catch(error){}
+});
 element('export-queue').addEventListener('click',exportQueue);
 for(const filter of filters) element('filter-'+filter).addEventListener('input',renderQueue);
 element('refresh').addEventListener('click',()=>{
@@ -340,6 +408,14 @@ element('sign-out').addEventListener('click',async ()=>{
   try{
     state.actor=await request('/api/staff/me');
     element('actor').textContent=state.actor.full_name;
+    if(state.actor.role!=='field_officer') element('management-open').hidden=false;
+    if(state.actor.role==='platform_admin'){
+      element('workspace-title').textContent='Platform administration';
+      element('workspace-description').textContent='Monitor database readiness and job outcomes.';
+      for(const item of document.querySelectorAll('.ops-metrics,.filters,.workspace,#refresh')) item.hidden=true;
+      element('management-open').textContent='Platform health';
+      return;
+    }
     element('show-policy').hidden=state.actor.role!=='super_admin';
     if(state.actor.role==='field_officer'){
       document.body.classList.add('worker');
@@ -347,6 +423,14 @@ element('sign-out').addEventListener('click',async ()=>{
       element('workspace-description').textContent='Work assigned to you, repair photos, and case updates.';
     }
     await reload();
+    setInterval(async ()=>{
+      if(document.hidden) return;
+      try{
+        const version = await request('/api/staff/queue-version');
+        element('queue-status').textContent=JSON.stringify(version)===loadedVersion
+          ? 'Queue connected' : 'New activity available. Refresh when ready.';
+      }catch(error){element('queue-status').textContent='Connection lost. Your workspace is still open.';}
+    },45000);
   }catch(error){
     if(error.status===401) location.href='/terrasync-admin-login.html';
     else announce('Could not load the workspace. Use Refresh to try again.');

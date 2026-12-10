@@ -14,6 +14,12 @@ Report an incident outside your home ward, track case history, and verify the re
 
 See [Civic operations](docs/CIVIC_OPERATIONS.md) for the role matrix, migration, demo walkthrough, and verification commands.
 
+## Operations management
+
+Supervisors can compare civic outcomes across wards, categories, departments, date ranges, and field workers. Administrators can configure future SLA policies, and a dedicated operations worker records escalations and delivers queued SMS. Platform administrators have a separate health view.
+
+[Architecture](docs/ARCHITECTURE.md) · [Demo](docs/DEMO.md) · [Engineering audit](docs/MASTER_RELEASE.md)
+
 ## Why TerraSync?
 
 Civic complaints are difficult to route consistently: descriptions are incomplete, photos add context, the responsible department varies by issue, and automated classification can be wrong.
@@ -139,6 +145,7 @@ Existing databases should apply the numbered migrations in order:
 - `003_sms_log.sql`
 - `004_ai_review_guard.sql`
 - `005_civic_operations.sql`
+- `006_operations_management.sql`
 
 The seed script creates demo citizens, staff, departments, wards, categories and issues. Demo credentials are for local demonstration only and must not be reused for production.
 

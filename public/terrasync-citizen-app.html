@@ -889,10 +889,8 @@
     <div class="card profile-card">
       <h3 style="font-size:15px;margin-bottom:4px;">Notifications</h3>
       <div class="subtle" style="margin-bottom:6px;">Choose what TerraSync should ping you about.</div>
-      <div class="toggle-row"><div><div class="l">Status changes on my reports</div><div class="s">Acknowledged, in progress, resolved, verified.</div></div><label class="switch"><input type="checkbox" checked><span class="slider"></span></label></div>
-      <div class="toggle-row"><div><div class="l">Officer responses</div><div class="s">When a municipal desk replies</div></div><label class="switch"><input type="checkbox" checked><span class="slider"></span></label></div>
-      <div class="toggle-row"><div><div class="l">Nearby incidents</div><div class="s">New reports within 1km</div></div><label class="switch"><input type="checkbox"><span class="slider"></span></label></div>
-      <div class="toggle-row"><div><div class="l">Ward announcements</div><div class="s">Municipal updates for Sector 62, Noida</div></div><label class="switch"><input type="checkbox" checked><span class="slider"></span></label></div>
+      <label class="toggle-row"><span><strong>SMS updates on my reports</strong><br>In-app updates remain in your case history.</span><input id="status-sms" type="checkbox" disabled></label>
+      <p id="status-sms-message" role="status"></p>
     </div>
   </div>
 
@@ -1513,6 +1511,12 @@ document.getElementById('clear-draft').addEventListener('click', ()=>{
   reportMessage.textContent = 'Saved draft cleared.';
 });
 
+function nodeForReportHint(question){
+  const paragraph = document.createElement('p');
+  paragraph.textContent = question;
+  return paragraph;
+}
+
 function reportButton(label, action){
   const button = document.createElement('button');
   button.type = 'button';
@@ -1563,6 +1567,11 @@ document.getElementById('submit-btn').addEventListener('click', async event=>{
     const summary = document.createElement('p');
     summary.textContent = [title || 'Photo report', incidentLabel, payload.location_text, photo?.name].filter(Boolean).join(' · ');
     reviewBox.append(heading, summary);
+    if(!payload.ward_id) reviewBox.append(reportButton('Confirm the incident ward',()=>{
+      incident.focus();
+      incident.scrollIntoView({block:'nearest'});
+    }));
+    if(!description) reviewBox.append(nodeForReportHint('What has stopped working, and where should the crew look?'));
     const matches = await fetch('/api/issues/duplicate-check',{
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
     }).then(response=>response.ok ? response.json() : []).catch(()=>[]);
@@ -1906,17 +1915,21 @@ function renderMap(){
 }
 
 /* ---------------- Alerts ---------------- */
+let notifications = [];
+
 function renderAlerts(){
-  const items = [];
-  issues.filter(i=>i.by==='You').forEach(i=>{
-    items.push({icon:'📣', bg:'#DBEAFE', t:`${i.id} status: ${stageLabel(i)}`, d:`"${i.title}" was updated.`, hrs:i.hrs, unread:i.hrs<24});
-  });
-  items.sort((a,b)=>a.hrs-b.hrs);
-  document.getElementById('alerts-list').innerHTML = items.map(a=>`
-    <div class="card alert-item ${a.unread?'unread':''}">
-      <div class="alert-icon" style="background:${a.bg};">${a.icon}</div>
-      <div class="alert-body"><div class="t">${a.t}</div><div class="d">${a.d}</div><div class="m">${timeAgo(a.hrs)}</div></div>
-    </div>`).join('');
+  const labels = {reported:'Report received',assigned:'Field worker assigned',escalated:'Escalated',verified:'Repair verified',reopened:'Report reopened'};
+  const list = document.getElementById('alerts-list');
+  list.innerHTML = notifications.map(event=>`<div class="card alert-item">
+    <div class="alert-body"><div class="t">${safeText(event.issue_code)} · ${safeText(labels[event.action] || REAL_STAGE_LABELS[event.status] || event.status)}</div>
+    <div class="m">${safeText(new Date(event.changed_at).toLocaleString())}</div></div></div>`).join('') || '<p>No case updates yet.</p>';
+}
+
+async function loadNotifications(){
+  const response = await fetch('/api/citizen/notifications');
+  if(!response.ok) throw new Error('Updates are temporarily unavailable.');
+  notifications = await response.json();
+  renderAlerts();
 }
 
 /* ---------------- Impact ---------------- */
@@ -1990,6 +2003,29 @@ async function loadProfile(){
   }
 }
 
+const smsPreference = document.getElementById('status-sms');
+const smsMessage = document.getElementById('status-sms-message');
+fetch('/api/citizen/notification-preferences').then(response=>{
+  if(!response.ok) throw new Error('Could not load SMS preference.');
+  return response.json();
+}).then(preference=>{
+  smsPreference.checked=preference.status_sms;
+  smsPreference.disabled=false;
+}).catch(error=>{smsMessage.textContent=error.message;});
+
+smsPreference.addEventListener('change',async ()=>{
+  smsPreference.disabled=true;
+  try{
+    const response=await fetch('/api/citizen/notification-preferences',{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({status_sms:smsPreference.checked})});
+    if(!response.ok) throw new Error('Could not save SMS preference.');
+    smsMessage.textContent='SMS preference saved.';
+  }catch(error){
+    smsPreference.checked=!smsPreference.checked;
+    smsMessage.textContent=error.message;
+  }finally{smsPreference.disabled=false;}
+});
+
 document.getElementById('profile-save').addEventListener('click', async ()=>{
   const btn = document.getElementById('profile-save');
   const t = document.getElementById('profile-toast');
@@ -2038,6 +2074,7 @@ function activateTab(name){
   document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('active'));
   btn.classList.add('active');
   document.body.dataset.workspaceTab = name;
+  if(name==='alerts') loadNotifications().catch(error=>{document.getElementById('alerts-list').textContent=error.message;});
   document.getElementById('panel-'+name).classList.add('active');
   if(name==='map'){
     setTimeout(()=>{

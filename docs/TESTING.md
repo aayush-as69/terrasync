@@ -33,3 +33,7 @@ The AI trust tests exercise schema re-validation, invalid category/department va
 ## Test boundary
 
 The current unit suite is strongest around the Gemini trust policy. Expand endpoint/database integration tests before treating TerraSync as production-ready.
+
+## Operations release
+
+Run the integration suite against disposable MySQL after creating the fresh schema or applying 005 and 006 to the baseline. Enable MySQL coverage with `TERRASYNC_TEST_MYSQL=1`. It verifies case scope, the audit log, policy selection, escalation uniqueness, notification preferences, SMS retry classification, and all report groupings. Chromium runs the lifecycle in simulated Gemini and outage modes. In the demo environment, run `PYTHONPATH=. python scripts/benchmark_operations.py` for repeatable local latency measurements.

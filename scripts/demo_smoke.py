@@ -55,6 +55,9 @@ def workflow(page, base, title, mode, screenshots, issues_with_pin):
 
     open_role(page, base, "Supervisor")
     expect(page.get_by_role("heading", name="City operations")).to_be_visible()
+    page.get_by_role("button", name="Light theme").click()
+    expect(page.get_by_role("button", name="Dark theme")).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Dark theme").click()
     page.locator("#filter-query").fill(title)
     row=page.get_by_role("button", name=title, exact=False)
     expect(page.locator("#map-count")).to_have_text("1 mapped" if issues_with_pin else "0 mapped")
@@ -70,6 +73,16 @@ def workflow(page, base, title, mode, screenshots, issues_with_pin):
     page.get_by_role("button", name="Save assignment").click()
     expect(page.locator("#detail")).to_contain_text("Dev Mehta")
     expect(page.locator("#page-message")).to_contain_text("updated")
+    page.get_by_role("button", name="Reports & audit").click()
+    expect(page.get_by_role("heading", name="Civic performance", exact=False)).to_be_visible()
+    page.get_by_label("Compare previous period").check()
+    page.get_by_role("button",name="Run report").click()
+    expect(page.get_by_role("heading",name="Previous period",exact=False)).to_be_visible()
+    if screenshots and issues_with_pin:
+        page.locator("#management-dialog").screenshot(path=screenshots/"terrasync-civic-report.png", animations="disabled")
+    page.get_by_role("button", name="Audit trail").click()
+    expect(page.locator("#management-output")).to_contain_text("Worker assigned")
+    page.get_by_role("button", name="Close", exact=True).click()
     if screenshots and issues_with_pin:
         page.locator("#filter-query").fill("")
         page.screenshot(path=screenshots/"terrasync-operations.png", full_page=True, animations="disabled")
@@ -100,6 +113,9 @@ def workflow(page, base, title, mode, screenshots, issues_with_pin):
     expect(card.get_by_role("img", name="Field worker repair evidence")).to_be_visible()
     card.get_by_role("button", name="Yes, fixed").click()
     expect(card.get_by_text("Verified", exact=True).first).to_be_visible()
+    page.get_by_role("button",name="Updates",exact=True).click()
+    expect(page.locator("#alerts-list")).to_contain_text("Repair verified")
+    page.get_by_role("button",name="My reports",exact=True).click()
     if screenshots and issues_with_pin:
         page.screenshot(path=screenshots/"terrasync-citizen-mobile.png", full_page=True, animations="disabled")
         page.set_viewport_size({"width":1440,"height":1000})

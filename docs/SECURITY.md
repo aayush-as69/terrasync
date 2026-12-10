@@ -42,3 +42,9 @@ Citizen photos are currently handled by the application filesystem. For producti
 - Dependency and container scanning
 
 This document describes implemented boundaries and recommended deployment controls. It is not a claim of independent penetration testing or production security certification.
+
+## Release hardening
+
+OTP verification locks the selected code until the authentication transaction finishes. Credential and OTP endpoints use MySQL-backed rate limits. Case lists, exports, audit, and analytics use role scope. Evidence uses authenticated retrieval and strips image metadata on ingestion. API responses disable caching and carry a request identifier. Platform health exposes only aggregates.
+
+Operational gaps still include live delivery reconciliation, external penetration testing, a CSP compatible with the older citizen pages, and a jurisdiction-specific retention policy. The demo database and evidence volume should contain synthetic data only.

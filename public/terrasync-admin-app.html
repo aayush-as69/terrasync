@@ -9,11 +9,12 @@
   <script defer src="/vendor/leaflet/leaflet.js"></script>
   <script defer src="/demo-banner.js"></script>
   <script defer src="/operations.js"></script>
+  <script defer src="/operations-reports.js"></script>
 </head>
 <body>
   <header class="ops-header">
     <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">⌖</span> TerraSync</a>
-    <div class="header-actions"><span id="actor"></span><button id="refresh" type="button">Refresh</button><button id="sign-out" type="button">Sign out</button></div>
+    <div class="header-actions"><span id="actor"></span><button id="toggle-theme" type="button" aria-pressed="false">Light theme</button><button id="management-open" type="button" hidden>Reports &amp; audit</button><button id="refresh" type="button">Refresh</button><button id="sign-out" type="button">Sign out</button></div>
   </header>
   <main>
     <div class="intro"><div><h1 id="workspace-title">City operations</h1><p id="workspace-description">Triage reports, dispatch field work, and track repairs.</p></div><button id="show-policy" class="policy-button" type="button" hidden aria-controls="policy" aria-expanded="false">SLA settings</button></div>
@@ -26,6 +27,7 @@
         <button type="submit">Save SLA</button>
       </form>
     </section>
+    <p id="queue-status" class="muted" role="status"></p>
     <p id="page-message" class="feedback" role="status"></p>
     <dl class="metrics ops-metrics" aria-label="Operational totals">
       <div><dt>Reports</dt><dd id="metric-total">–</dd></div>
@@ -43,7 +45,7 @@
     <div class="workspace">
       <section class="panel reports-panel" aria-labelledby="queue-title">
         <div class="map-panel">
-          <div class="panel-title"><h2>Incident map</h2><span class="muted" id="map-count"></span></div>
+          <div class="panel-title"><h2>Incident map</h2><div class="queue-tools"><span class="muted" id="map-count"></span><button id="toggle-density" type="button" aria-pressed="false">Density</button></div></div>
           <div id="incident-map" aria-label="Map of filtered incidents"></div>
           <p class="map-note" id="map-note">Pins represent reported coordinates. Reports without coordinates appear in the queue.</p>
         </div>
@@ -58,5 +60,18 @@
       </section>
     </div>
   </main>
+  <dialog id="management-dialog" class="panel" aria-labelledby="management-title">
+    <div class="panel-title"><h2 id="management-title">Reports &amp; audit</h2><button id="management-close" type="button">Close</button></div>
+    <div class="management-content">
+      <div id="management-navigation" class="action-buttons">
+        <button type="button" data-management="reports">Reports</button>
+        <button type="button" data-management="audit">Audit trail</button>
+        <button type="button" data-management="policies" hidden>SLA policies</button>
+        <button type="button" data-management="health" hidden>Platform health</button>
+      </div>
+      <p id="management-message" class="feedback" role="status"></p>
+      <section id="management-output"></section>
+    </div>
+  </dialog>
 </body>
 </html>

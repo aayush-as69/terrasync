@@ -34,3 +34,7 @@ Before a public deployment:
 - Run the application behind HTTPS and probe `/healthz` for liveness and `/readyz` for MySQL readiness
 
 The deployment files do not by themselves prove that TerraSync has been deployed to or validated on a cloud provider.
+
+## Operations worker
+
+Compose starts the `operations` service alongside the web process. For a non-Compose deployment run `flask --app app process-operations --watch` under a supervised worker, or schedule bounded invocations of `flask --app app process-operations --limit 50`. The worker requires migration 006. Monitor the last worker run and the count of long-running sends in Platform health. Shared reverse proxies must preserve trustworthy client IPs for authentication rate limits.

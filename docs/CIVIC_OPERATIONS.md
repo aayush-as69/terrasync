@@ -36,7 +36,7 @@ Ownership is a persisted department even while a report is unassigned. Staff can
 ## Upgrade and restore
 
 1. Pause writes. Snapshot the database and both the legacy and private evidence stores. Test the restore on an isolated database and evidence directory before changing production.
-2. Apply only missing numbered migrations. A database using the pre-release full schema already contains changes through 004, so apply `mysql -u YOUR_MIGRATION_USER -p YOUR_DB < migrations/005_civic_operations.sql`. For a fresh install use `schema.sql`, which already includes the new schema.
+2. Apply only missing numbered migrations. A database using the pre-release full schema already contains changes through 004, so apply `mysql -u YOUR_MIGRATION_USER -p YOUR_DB < migrations/005_civic_operations.sql` and then `mysql -u YOUR_MIGRATION_USER -p YOUR_DB < migrations/006_operations_management.sql`. A database already at 005 needs only 006. For a fresh install use `schema.sql`, which already includes the new schema.
 3. Start the updated app. Check `/healthz`, `/readyz`, and run the walkthrough below against fixtures. Keep the old app and database snapshot together for rollback.
 4. To restore, import the database dump into an empty isolated database, restore media under its original keys, and use separate credentials and storage paths. Confirm that an authorized citizen and scoped staff user can open a historical attachment and its history. Reopen the service after validating the restored database and media together.
 
@@ -71,7 +71,7 @@ Open `/demo`, choose Citizen, report a streetlight under **Alpha 1, Greater Noid
 
 ## Remaining roadmap
 
-Configurable escalations, a persistent notification retry queue, hotspot reporting, PDF reports, and offline field synchronization are follow-up work. The release records provider acceptance, failure, and simulated console outcomes. It has no provider delivery callback. The Gemini fixture suite checks policy and fallback; it is not a live model accuracy benchmark. Real municipal data requires sourced ward boundaries and a separate privacy review.
+Later work includes per-department escalation schedules, provider delivery callbacks, fixed-layout PDFs, and offline field synchronization. The release records provider acceptance, failure, and simulated console outcomes. It has no provider delivery callback. The Gemini fixture suite checks policy and fallback; it is not a live model accuracy benchmark. Real municipal data requires sourced ward boundaries and a separate privacy review.
 
 ## Local verification record
 
