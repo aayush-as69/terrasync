@@ -30,7 +30,7 @@ Gemini returns structured JSON: `is_civic_issue`, `category`, `severity`, `title
 | Fallback model | If the primary model is unavailable (404/429/5xx) or returns invalid output, `GEMINI_FALLBACK_MODEL` is tried. |
 | Local fallback | If Gemini fails entirely, the complaint is still filed using the citizen's choices and rule-based defaults, flagged for review. |
 | Timeout | `GEMINI_TIMEOUT_SECONDS` stops a slow call from hanging the report. |
-| Cost guard | `AI_MAX_PER_CITIZEN_PER_HOUR` limits Gemini calls per citizen; extra reports are still filed. |
+| Cost guard | `AI_MAX_PER_CITIZEN_PER_HOUR` and `AI_MAX_PER_HOUR` limit Gemini calls per citizen and overall; the budget is reserved before each call and extra reports are still filed. |
 
 ## Setup
 
@@ -46,8 +46,8 @@ Gemini returns structured JSON: `is_civic_issue`, `category`, `severity`, `title
 
    The key is a **server-side secret**. Never put it in the HTML or JavaScript files. Use model IDs your key can access (see Google's model list).
 3. Database:
-   - Fresh database: `schema.sql` already includes everything.
-   - Existing database: run `migrations/001_gemini_ai.sql` and `migrations/004_ai_review_guard.sql` (plus `002`, `003` if not yet applied).
+   - Fresh database: `schema.sql` already includes everything (migrations 001–006).
+   - Existing database: apply any missing migrations in order, `001_gemini_ai.sql` through `006_operations_management.sql`.
 4. Run the app (`flask --app app run --debug`, or Docker; see `README.md`).
 
 ## Confirm Gemini is actually running

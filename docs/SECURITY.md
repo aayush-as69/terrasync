@@ -20,7 +20,9 @@ Keep SECRET_KEY, GEMINI_API_KEY, database credentials and Twilio credentials onl
 
 ## Demo mode
 
-Development OTP shortcuts and seeded credentials are demonstration mechanisms, not production authentication. Disable development shortcuts before deployment.
+Development OTP shortcuts and seeded credentials are demonstration mechanisms, not production authentication. Disable development shortcuts before deployment (`FLASK_ENV=production`, no `FLASK_DEBUG`).
+
+The isolated demo (`TERRASYNC_DEMO=true`) refuses to start unless the database name is `terrasync_demo` (optionally with a suffix) and object storage is not configured. It uses separate cookie names, sends no external SMS and disables AI auto-assignment.
 
 ## Database
 
@@ -28,16 +30,16 @@ Use a dedicated application database user with only the permissions required by 
 
 ## Uploads
 
-Citizen photos are currently handled by the application filesystem. For production, use controlled object storage, content-type/size validation and appropriate access controls.
+Citizen and repair photos are decoded and re-encoded with Pillow (rejecting non-images, files over 4 MB and oversized images), stripped of metadata, and stored under random keys in a private directory outside `public/` (`EVIDENCE_DIR`, default `instance/evidence`) or a private S3-compatible bucket (`S3_BUCKET`). They are served only through authorized endpoints to the reporting citizen or scoped staff. The static file route refuses `uploads/` paths; legacy local files remain readable through the authorized endpoint.
 
 ## Production controls still required
 
 - HTTPS
-- Rate limiting on login and OTP endpoints
-- Secure production cookies
+- Edge or reverse-proxy rate limiting in addition to the built-in MySQL-backed login and OTP limits
+- Secure production cookies (`COOKIE_SECURE=true`)
 - Database backups and restore tests
 - Centralized monitoring/logging
-- Object storage for uploads
+- Durable private evidence storage (a persistent volume or private bucket)
 - Secret rotation
 - Dependency and container scanning
 

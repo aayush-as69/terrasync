@@ -35,7 +35,7 @@ Safe routing   Human review
 - Citizen text is treated as data rather than model instructions.
 - A primary Gemini model can fall back to a configured secondary model.
 - If both fail, the local deterministic fallback keeps the complaint workflow alive.
-- A per-citizen hourly AI limit provides a cost guard.
+- Per-citizen (`AI_MAX_PER_CITIZEN_PER_HOUR`) and global (`AI_MAX_PER_HOUR`) hourly AI budgets are reserved in MySQL before each provider call; once a budget is used up, reports are still filed through the deterministic fallback.
 
 ## Automatic assignment
 
@@ -47,4 +47,4 @@ An AI outage must not delete or reject the complaint. The issue can be filed wit
 
 ## Testing
 
-The existing trust-layer tests cover validation, fallback behavior, timeouts, prompt-injection quoting and confidence/review policy. Live provider quality still requires a configured API key and representative manual testing.
+The trust-layer tests (`tests/test_gemini_service.py`) and English/Hindi fixtures (`tests/test_triage_cases.py`) cover validation, fallback behavior, timeouts, prompt-injection quoting and confidence/review policy. The isolated demo can simulate a recommendation or a provider outage without a key. Live provider quality still requires a configured API key and representative manual testing.

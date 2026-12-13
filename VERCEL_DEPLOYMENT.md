@@ -1,6 +1,6 @@
 # TerraSync — Vercel deployment checklist
 
-This package is arranged with `app.py` and `requirements.txt` at the repository root for Vercel's Flask auto-detection. It stays on Python/Flask + MySQL + HTML/CSS/vanilla JavaScript; there is no Node.js frontend build step.
+The repository is arranged with `app.py` and `requirements.txt` at the repository root for Vercel's Flask auto-detection. It stays on Python/Flask + MySQL + HTML/CSS/vanilla JavaScript; there is no Node.js frontend build step.
 
 ## 1. Create and configure the database
 
@@ -11,7 +11,7 @@ This package is arranged with `app.py` and `requirements.txt` at the repository 
 
 ## 2. Import into Vercel
 
-1. Push the contents of this ZIP to a GitHub repository (the files inside this ZIP should be at the repository root).
+1. Use this GitHub repository (or a fork); `app.py` must stay at the repository root.
 2. In Vercel, choose **Add New → Project**, import that repository, and leave **Root Directory** at `./`.
 3. Let Vercel detect Flask/Python. Do not add an npm install command or a frontend build command.
 4. Configure the environment variables below before deploying.
@@ -46,15 +46,16 @@ Vercel's function filesystem is read-only apart from temporary storage, so local
 | `S3_REGION` | Provider region; use `auto` for Cloudflare R2 |
 | `S3_ENDPOINT_URL` | Optional S3-compatible endpoint; for R2, use the endpoint URL from the R2 dashboard |
 
-The bucket/public URL must allow the browser to fetch uploaded photos. Restrict credentials to the required bucket/prefix. Do not expose storage credentials in HTML or JavaScript.
+Keep the bucket private: the app reads photos back through its own authorized endpoints, so the browser never fetches objects from the bucket directly. Without `S3_BUCKET` the app refuses photo uploads on Vercel. Restrict credentials to the required bucket/prefix. Do not expose storage credentials in HTML or JavaScript.
 
-The upload cap is 4 MB to leave room for multipart request overhead under Vercel's function request-body limit. Photos use random UUID object keys under `uploads/issues/`.
+The photo cap is 4 MB (5 MB per request) to leave room for multipart overhead under Vercel's function request-body limit. Photos are re-encoded as JPEG and stored under random object keys in the `issues/` prefix.
 
 ## 5. Deploy and smoke-test
 
 After deployment, check:
 
 - `https://YOUR-DEPLOYMENT/healthz` returns `{"status":"ok","service":"terrasync"}`. This checks Flask only, not database connectivity.
+- `https://YOUR-DEPLOYMENT/readyz` returns `{"status":"ready"}` when MySQL and the current schema are reachable, or `503` otherwise.
 - `/` loads the landing page and the citizen/admin HTML pages load.
 - Database-backed login and dashboard endpoints work.
 - Citizen OTP works with the configured SMS provider.
@@ -64,6 +65,7 @@ After deployment, check:
 ## Notes
 
 - The database schema and seed data are not automatically applied during deployment.
+- Vercel runs only the web app. SLA escalations and queued SMS need `flask --app app process-operations` to run elsewhere against the same database, either as a long-running worker (`--watch`) or on a schedule (`--limit 50`).
 - Keep Vercel and MySQL in nearby regions to reduce latency.
 - Vercel may require a current CLI for local parity. For local testing, install dependencies and use `vercel dev`.
 - Do not treat a successful build or `/healthz` response as proof that the full application works end-to-end.
